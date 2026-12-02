@@ -1,0 +1,3 @@
+/.pi/devcontainer-runtime/
+/.venv/
+__pycache__/
