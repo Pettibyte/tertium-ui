@@ -1,6 +1,6 @@
 # Tertium
 
-Tertium v1 will build DOM interfaces on Web and native interfaces on Android and iOS from shared A2UI screens and one Rust app. The first working slice runs a shared form on Web. The CLI and native hosts are not yet available.
+Tertium v1 will build DOM interfaces on Web and native interfaces on Android and iOS from shared A2UI screens and one Rust app. The development CLI can generate, check, build, and preview a Web app. Native hosts are not yet available.
 
 ## Start here
 
@@ -9,7 +9,24 @@ Tertium v1 will build DOM interfaces on Web and native interfaces on Android and
 3. Read [The session boundary](docs/Multi-Language.md#the-boundary-a-session-contract-not-a-shared-abi) for the split between Rust and the host. Tertium v1 supports only Rust for app logic. Prototype references in that document are historical.
 4. Read the [v1 development plan](docs/Plan.md) for the build sequence and release checks. Start with the [shared validation form](docs/Plan.md#milestone-1-shared-validation-form).
 
-## Run the Web example
+## Try the development CLI
+
+In the [devcontainer](.devcontainer/README.md), install the CLI from the Tertium checkout. Then create the app in a separate directory:
+
+```sh
+cargo install --locked --path crates/tertium-cli
+mkdir -p /tmp/tertium-apps
+cd /tmp/tertium-apps
+tertium new my-app
+cd my-app
+tertium check
+tertium build web
+tertium dev web
+```
+
+The app references the local checkout. `build web` writes static files to `dist/web/`. `dev web` serves the app on port `3000`. A valid label edit refreshes preview without rebuilding WASM. Keep generated files under `.tertium/` out of source control.
+
+## Run the Milestone 1 Web example
 
 From the repository root in the [devcontainer](.devcontainer/README.md), run:
 

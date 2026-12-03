@@ -2,7 +2,7 @@
 
 The [Web example](../../README.md#run-the-web-example) uses one A2UI screen and a Rust controller. `app/index.t.json` defines the screen. `app/index.t.rs` validates the submitted text. `src/lib.rs` registers the action by hand until Tertium can generate that wiring.
 
-The [Web adapter](../../hosts/web/src/host.tsx) opens the bundled screen with the upstream React renderer. On submit, the adapter passes the current value to the Tertium app session through WASM. The adapter applies the returned `/status` patch. The renderer keeps the typed text and focus.
+The [React adapter](../../hosts/web/src/react/host.tsx) opens the bundled screen with the upstream React renderer. On submit, the adapter passes the current value to the Tertium app session through WASM. The adapter applies the returned `/status` patch. The renderer keeps the typed text and focus.
 
 ## Checks
 

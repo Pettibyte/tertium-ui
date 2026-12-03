@@ -2,7 +2,7 @@
 //!
 //! The boundary passes JSON text, because `wasm-bindgen` cannot move Rust
 //! structs across it, and every error becomes a JS `throw`. Nothing here knows
-//! an app: the app crate registers the handlers, and `hosts/web/src/host.tsx`
+//! an app: the app crate registers the handlers, and `hosts/web/src/react/host.tsx`
 //! is the matching JS adapter.
 
 use tertium_session::TertiumAppSession;

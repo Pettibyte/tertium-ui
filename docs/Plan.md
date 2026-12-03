@@ -61,39 +61,46 @@ Demonstrate reuse by changing a label in the example screen and rebuilding witho
 
 Source guides: [Getting started](user/getting-started.md), [Pages](user/pages.md), [Routing](user/routing.md), and [Build and deploy](user/build-and-deploy.md).
 
-Build the path from a new app to a checked screen and a Web bundle. Reuse the Milestone 1 runtime, WASM bridge, and React adapter. Use the validation form as the first app to replace manual registration with generated wiring.
+The Web workflow is implemented. The development CLI creates, checks, builds, and previews a Web app. It reuses the Milestone 1 runtime, WASM bridge, and React adapter. The generated starter uses the validation form with generated registration.
 
 ### Scope and target gates
 
-Web is the first implementation and test target. The compiler and route manifest must stay independent of the renderer. Android remains blocked at the parser. iOS still needs a SwiftUI host and a Mac test. Record both gaps in the [renderer notes](Renderer-Candidates.md). Do not emit a placeholder native project or report a native build as supported. Complete the Web checkpoint while native work is blocked. Keep the three-target exit check for the full milestone.
+The generated starter runs from a separate app directory and references the local Tertium checkout. Stand-alone packaging is outside this milestone. Android remains blocked at the parser. iOS still needs a SwiftUI host and a Mac test. The [renderer notes](Renderer-Candidates.md) track these gaps. The three-target exit check remains open.
 
-### Work sequence
+### Web implementation
 
-| Order | Deliverable | Check before proceeding |
-| --- | --- | --- |
-| 1 | Project discovery | Add the Rust CLI and compiler. Implement `tertium new <name>` with `targets: ["web"]`. Read `tertium.json` and discover paired `.t.json` and `.t.rs` files under `app/`. Reject invalid manifests, unpaired files, and existing output directories for `new`. Test the starter outside the Tertium checkout. |
-| 2 | Routes and page contracts | Generate deterministic Rust modules and a route manifest from file paths. Cover `index`, URL-neutral groups, literal precedence, and required path parameters. Reject equivalent patterns even if their parameter names differ. Require explicit page access. Use declared Rust model types and action inputs as the source of the contract. |
-| 3 | Compiler checks | Implement `tertium check` without a platform build. Validate messages against the pinned local schemas. Then check the component graph, catalog support, binding paths and types, and resolved action arguments. Test relative bindings inside a native A2UI `ChildList` template. |
-| 4 | Generated Web project | Generate the module registration, typed dispatch, WASM entry point, and Web build files. Keep generated files outside app sources. Build with `tertium build web` and emit static files under `dist/web/`. Run the validation form through the generated path and remove its manual registration. |
-| 5 | Web preview | Implement `tertium dev web` on port `3000`. Check each screen edit against the current compiled Rust contract. Refresh valid JSON edits without rebuilding WASM. For an invalid edit, keep the last valid screen and show the source error. Recheck the contract and rebuild WASM for Rust changes. |
+| Deliverable | What it does |
+| --- | --- |
+| Project discovery | `tertium new <name>` creates a Web starter. The compiler reads `tertium.json` and finds paired `.t.json` and `.t.rs` files under `app/`. It rejects invalid manifests and unpaired files. |
+| Routes and page contracts | The CLI generates Rust modules and route metadata from file paths. Discovery handles `index`, URL-neutral groups, literal precedence, and required path parameters. It rejects equivalent route patterns. Rust declarations define page access, model types, and action inputs. |
+| Compiler checks | `tertium check` validates against pinned local schemas without a platform build. It checks component references, supported controls, binding types, action arguments, `ChildList` scopes, and `VisibilityContainer` properties. |
+| Generated Web project | `tertium build web` generates registration, typed dispatch, and the WASM entry point. It builds static files under `dist/web/`. The Milestone 1 example remains a separate host regression test. |
+| Web preview | `tertium dev web` serves on port `3000`. Valid screen edits refresh without a WASM rebuild if registration stays the same. Invalid edits show a diagnostic and leave the last valid screen available. Rust changes trigger a new contract check and WASM build. |
 
 ### Compiler and host boundary
 
-Use a small explicit Rust declaration for page metadata. Limit the first page attribute and model derive to the form and list fixtures. Do not infer contracts from method bodies. Derive the compiler contract from the same Rust declarations that the runtime uses. Generate typed calls and use Cargo to check them. Generate route metadata and constructors now. Leave route transitions to Milestone 4.
+Use a small explicit Rust declaration for page metadata. Limit `#[tertium::page]` and the `PageModel` derive to the form and list fixtures. Do not infer contracts from method bodies. Derive the compiler contract from the same Rust declarations that the runtime uses. Generate typed calls and use Cargo to check them. Generate route metadata and constructors now. Leave route transitions to Milestone 4.
 
-Replace the sample's hardcoded WASM entry point and Vite project path with generated files. Use the same generated registration for `check`, `build`, and `dev`. In preview, let a checked screen edit replace the startup screen, not the compiled action handlers. If an edit changes the Rust contract, require a Rust rebuild. This milestone does not promise to preserve drafts across a preview reload.
+Generate the WASM entry point and Vite project path for new apps. Use the same generated registration for `check`, `build`, and `dev`. In preview, let a checked screen edit replace the startup screen, not the compiled action handlers. If an edit changes the Rust contract, require a Rust rebuild. This milestone does not promise to preserve drafts across a preview reload.
 
 Report errors with the source file and relevant route, component, binding path, or action. Include the target for unsupported controls. Treat schema validity and renderer support as separate checks. Keep the Basic Catalog unchanged and keep renderer versions separate from the schema pin. Limit preview overrides to development builds. Release builds bundle checked screens and do not load new screen definitions at runtime.
 
-### Exit checks
+### Conditional sections
 
-- **Web workflow:** From outside the repository, create a starter, run `tertium check`, and build it. Open the generated Web bundle in Chromium and Firefox. Do not edit the host or generated files.
-- **Generated wiring:** Run the `AB` and `ABC` form test through generated dispatch. Check that the `/status` update preserves input and focus. Render a bound `ChildList` fixture with a relative text binding.
-- **Diagnostics:** Reject a missing controller, missing access declaration, duplicate route, bad binding, wrong action payload, and unsupported control. Check that the message identifies the source and target where applicable.
-- **Preview:** Change a label and check that the browser shows it without a Cargo or WASM build. Try an invalid binding and check that the last valid screen stays visible. Correct the edit and check that preview recovers.
-- **Native follow-up:** Build the same starter on Android and iOS once their host gates clear. Use the same checked sources and generated registration. Run the shared form and list checks without app-specific host edits. Until then, record the full milestone as open.
+The feasibility check passed in Chromium and Firefox. `VisibilityContainer` uses a `visible` Boolean binding and a `child` component reference. The [Tertium catalog](../catalogs/tertium/v1/catalog.json) defines this contract. A screen selects it with `@catalogId` alongside the unchanged Basic Catalog.
 
-Runtime navigation, protected-route handling, asynchronous page loads, custom controls, and the HTTP server stay in later milestones. Do not add a screen macro or fragment syntax.
+The [React implementation](../hosts/web/src/react/visibility.tsx) registers the control with the A2UI React renderer. It uses React hooks and is not an implementation for Lit or Angular. Those renderers can share the catalog definition but need a compatible control implementation.
+
+The browser tests changed `visible` with `updateDataModel` on the existing surface. The hidden field took no space and left the accessibility tree. The app container received focus when the hidden field held it. The field showed its previous draft when it returned. Manual screen-reader testing remains open.
+
+### Verification and follow-up
+
+- **Web build passed.** The generated app ran from outside the checkout in Chromium and Firefox without host edits. The browser tests covered generated form dispatch, a bound `ChildList`, and validation for the selected mode.
+- **Compiler checks passed.** Rust tests cover missing sources and access declarations, duplicate routes, invalid bindings and action payloads, unsupported controls, and invalid visibility bindings or child references.
+- **Web preview passed.** A label edit refreshed preview without a WASM rebuild. An invalid binding kept the last valid screen and showed the source error. The preview recovered after the next valid edit.
+- **Native follow-up remains open.** Build the same starter on Android and iOS after their host gates clear. Run the form, conditional section, and list checks without app-specific host edits.
+
+Runtime navigation, protected-route handling, asynchronous page loads, general custom-control support, and the HTTP server stay in later milestones. `VisibilityContainer` is the only custom control in this milestone. Do not add a screen macro or fragment syntax.
 
 ## Milestone 3: Page state, asynchronous work, and storage
 

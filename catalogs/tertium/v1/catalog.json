@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tertium.dev/catalogs/tertium/v1/catalog.json",
+  "catalogId": "https://tertium.dev/catalogs/tertium/v1/catalog.json",
+  "protocolVersion": "1.0",
+  "components": {
+    "VisibilityContainer": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "VisibilityContainer" },
+        "visible": { "$ref": "common_types.json#/$defs/DynamicBoolean" },
+        "child": { "$ref": "common_types.json#/$defs/ComponentId" }
+      },
+      "required": ["component", "visible", "child"]
+    }
+  },
+  "$defs": {
+    "anyComponent": { "$ref": "#/components/VisibilityContainer" },
+    "anyFunction": { "not": {} }
+  }
+}

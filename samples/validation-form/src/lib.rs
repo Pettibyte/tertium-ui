@@ -40,7 +40,7 @@ pub fn open_app_session(version: u32) -> Result<TertiumAppSession, SessionError>
 }
 
 /// The WASM entry point that `samples/validation-form/web.ts` calls after it
-/// loads the module. The returned object is what `hosts/web/src/host.tsx` treats
+/// loads the module. The returned object is what `hosts/web/src/react/host.tsx` treats
 /// as an `AppSession`: `surface_json`, `dispatch_json`, `close`, then `free`.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]

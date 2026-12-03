@@ -2,6 +2,7 @@
 /.venv/
 __pycache__/
 /target/
+/.vite/
 /hosts/web/node_modules/
 /hosts/web/test-results/
 /samples/validation-form/node_modules/

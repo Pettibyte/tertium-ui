@@ -1,8 +1,11 @@
-import { A2uiSurface } from '@a2ui/react';
+/** Adapts the Tertium app session to the upstream React renderer. */
+import { A2uiSurface, type ReactCatalogComponent } from '@a2ui/react';
 import { MessageProcessor } from '@a2ui/web_core';
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { createRoot } from 'react-dom/client';
+import { tertiumCatalog } from './visibility.tsx';
 
+/** Version the Web adapter requests when it opens an app session. */
 export const APP_SESSION_VERSION = 1;
 const A2UI_VERSION = '1.0';
 
@@ -15,8 +18,9 @@ type AppSession = {
   free(): void;
 };
 
-export function mountApp(container: HTMLElement, session: AppSession): () => void {
-  const processor = new MessageProcessor([basicCatalog], (action) => {
+/** Mount a session and return its cleanup function. A checked screen override is for preview only. */
+export function mountApp(container: HTMLElement, session: AppSession, previewScreen?: string): () => void {
+  const processor = new MessageProcessor<ReactCatalogComponent>([basicCatalog, tertiumCatalog], (action) => {
     const { name, surfaceId, sourceComponentId, context } = action;
     const patches: ModelPatch[] = JSON.parse(session.dispatch_json(JSON.stringify({
       name, surfaceId, sourceComponentId, context,
@@ -43,10 +47,10 @@ export function mountApp(container: HTMLElement, session: AppSession): () => voi
   }
 
   try {
-    apply(JSON.parse(session.surface_json()));
+    apply(JSON.parse(previewScreen ?? session.surface_json()));
     const [surface] = processor.getSurfaces().values();
     if (!surface) throw new Error('The Tertium app session did not open a surface');
-    root.render(<A2uiSurface surface={surface} />);
+    root.render(<div data-tertium-app tabIndex={-1}><A2uiSurface surface={surface} /></div>);
   } catch (error) {
     close();
     throw error;

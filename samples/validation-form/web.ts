@@ -1,4 +1,4 @@
-import { APP_SESSION_VERSION, mountApp } from '../../hosts/web/src/host.tsx';
+import { APP_SESSION_VERSION, mountApp } from '../../hosts/web/src/react/host.tsx';
 import init, { open_web_app_session } from './pkg/app.js';
 
 async function start(app: HTMLElement) {
