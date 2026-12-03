@@ -32,7 +32,7 @@ An approval can reach the server even if the app stops before it receives the re
 | Android | Observe the app’s foreground state with `ProcessLifecycleOwner`. Keep session ownership separate from an individual Activity or Compose view. |
 | iOS | Observe SwiftUI `scenePhase` for the scene that owns the session. Map `.background` and `.active` to transitions. Do not treat `.inactive` alone as background. |
 
-Pass initial visibility in the launch context. Send `Backgrounded` and `Foregrounded` only for changes, not as a second startup signal. Suppress duplicate host notifications. Deliver lifecycle events through the same ordered Rust session queue as actions and effect results. Do not wait for Rust before allowing the platform to suspend the app.
+Pass initial visibility in the launch context. Send `Backgrounded` and `Foregrounded` only for changes, not as a second startup signal. Suppress duplicate host notifications. Deliver lifecycle events, actions, and effect results through the same ordered queue in the Tertium app session. Do not wait for Rust before allowing the platform to suspend the app.
 
 ### Protect session and page identity
 

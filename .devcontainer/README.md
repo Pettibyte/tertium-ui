@@ -22,7 +22,7 @@ To start the container, select **Reopen in Container** in a Dev Containers clien
 devcontainer up --workspace-folder .
 ```
 
-If you change the launch arguments, recreate the container. For Web preview, bind the development server to `0.0.0.0:3000`. The container forwards port `3000`. This repository does not yet contain a preview server.
+If you change the launch arguments, recreate the container. The [Web example](../README.md#run-the-web-example) starts its development server on `0.0.0.0:3000`. The container forwards port `3000`.
 
 ## Android emulator
 

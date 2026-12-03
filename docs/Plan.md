@@ -6,30 +6,31 @@ The milestones are in dependency order. Work that does not depend on a blocked r
 
 ## Milestone 1: Shared validation form
 
-Build the first working slice of Tertium. The session runtime and host adapters are product code. Milestone 2 adds tools around that code instead of replacing it.
+Build the first working slice of Tertium. The runtime and host adapters are product code. Milestone 2 adds tools around that code instead of replacing it.
+
+The Tertium runtime is reusable Rust code. A **Tertium app session** is one instance of that runtime, from the time the host opens it until the host closes it.
 
 ### Repository layout
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/tertium-session/` | Reusable Rust session runtime and typed action and update interface. No form rules or platform dependencies. |
-| `hosts/web/`, `hosts/ios/`, `hosts/android/` | Reusable renderer adapters and platform bindings. Create the Android host only if the updated candidate passes the compatibility check. |
+| `crates/tertium-session/` | Reusable Tertium runtime and its app session interface for typed actions and updates. No form rules or platform dependencies. |
+| `hosts/web/` | Reusable React renderer adapter and WASM bindings. Android and iOS hosts are outside this milestone. |
 | `samples/validation-form/` | A real example app. Put the screen and plain Rust controller in `app/index.t.json` and `app/index.t.rs`. Keep the wire fixtures for tests. |
 
-Move the [existing form](../samples/validation-form/surface.json) into the app during implementation. Update the offline checker and its links to use the new path. Bundle that one file in each host. Handwire app registration in an example entry point, not in the reusable renderer adapter. Milestone 2 replaces this registration with generated wiring. Do not implement the CLI, compiler, page macros, or route conventions in this slice.
+The [example form](../samples/validation-form/app/index.t.json) is the same file that the offline checker and Web build use. The example entry point registers the app. The reusable renderer adapter does not know the app fields or actions. Milestone 2 replaces this registration with generated wiring. The CLI, compiler, page macros, and route conventions are outside this milestone.
 
 ### Work sequence
 
 1. Run the offline check against the [A2UI pin](../vendor/a2ui/README.md). Keep the Basic Catalog unchanged.
-2. Update the upstream AndroidX candidate and test the unchanged `createSurface` message before writing Android bindings. If no update can consume it, record the version and failure in the [renderer notes](Renderer-Candidates.md). Proceed with Web as the only runtime target for this milestone. Do not translate the protocol or add a substitute screen.
-3. Add a versioned Rust session interface for opening the bundled surface, dispatching a typed action, and closing the session. Process actions in order. Return updates without callbacks into the host. The host adapter maps renderer events to the session interface and applies the returned updates. Keep focus, selection, and input mechanics in the host.
-4. Implement the `check_reference` handler in the example controller. Reject a trimmed value shorter than three characters. Apply the [error update](../samples/validation-form/validation-update.json) at `/status` only. For `ABC`, update `/status` to `Code accepted.` Add Rust tests for both outcomes and the patch path.
-5. Connect the React DOM adapter to the Rust session through WASM. Test the complete action and update in a browser. If the Android candidate passes the protocol check, connect the Compose adapter through the native Rust library. Run the same acceptance test on Android. If the required catalog behavior fails, record the blocker and keep Web as the only passing runtime target.
-6. Prepare the SwiftUI host and its adapter to the same Rust session. If xtool and an Apple SDK are available, attempt an experimental Linux compile. Record the result separately from runtime evidence. No Mac is available for this milestone. Leave the Xcode simulator build and runtime test open. macOS with Xcode remains the supported iOS build and signing path.
+2. Record the AndroidX parser failure in the [renderer notes](Renderer-Candidates.md). Continue on Web only. Do not translate the protocol or add a substitute screen.
+3. Add a versioned interface to open a Tertium app session, dispatch a typed action, and close it. Process actions in order. Return updates without callbacks into the host. The host adapter maps renderer events to the session interface and applies the returned updates. Keep focus, selection, and input mechanics in the host.
+4. Implement the `check_reference` handler in the example controller. Reject a trimmed value shorter than three characters. Apply the [error update](../samples/validation-form/fixtures/validation-update.json) at `/status` only. For `ABC`, update `/status` to `Code accepted.` Add Rust tests for both outcomes and the patch path.
+5. Connect the React DOM adapter to the Tertium app session through WASM. Test the complete action and update in Chromium and Firefox.
 
-### Session contract for this slice
+### Tertium app session contract
 
-Keep the Tertium session version separate from the A2UI wire version. Use a small interface with these operations. The names are internal, not a public SDK promise:
+Keep the app session version separate from the A2UI wire version. Use a small interface with these operations. The names are internal, not a public SDK promise:
 
 | Operation | Contract |
 | --- | --- |
@@ -46,13 +47,11 @@ Reject malformed input, unknown actions, and actions for a different surface wit
 | 1 | Renderer intake | Run the schema check. Record the AndroidX version tested and whether it accepts the exact bundled message. Before starting Android bindings, also check rendering, binding, action emission, and model updates with the candidate. |
 | 2 | Rust runtime and sample | Register the example controller without putting its action name or fields in the runtime. Add workspace tests for invalid and valid input, version mismatch, invalid context, and dispatch after close. Check that the only successful dispatch patch targets `/status`. |
 | 3 | Web host and runnable example | Bundle the original A2UI bytes and compile the sample Rust core to WASM. Add a repeatable build and run command for port `3000`. Test the full flow in a browser. |
-| 4 | Native follow-up | Prepare the SwiftUI host regardless of xtool availability. If the Android candidate passes intake, wire the native Rust library and run the shared flow on an emulator or device. Record a blocker if runtime testing cannot proceed. |
 
 ### Exit check
 
-- **Web is required.** The form uses `Column`, `Text`, `TextField`, and `Button` through the upstream DOM renderer. Submit `AB` and check that the renderer emits the [named action](../samples/validation-form/action.json) with the current input. Rust returns the error, and the polite live region announces it. Add `C` without retyping `AB`. Submit again and check that the acceptance message appears. Neither patch resets the field, remounts it, or moves focus by itself.
-- **Android is conditional.** Run the same checks after the updated renderer accepts the pinned wire protocol. Otherwise, record the blocker and close the milestone with Web as the only passing runtime target.
-- **iOS host preparation is required.** Record the xtool result or the missing prerequisite. A Linux compile does not establish iOS runtime support.
+- **Web is required.** The form uses `Column`, `Text`, `TextField`, and `Button` through the upstream DOM renderer. Submit `AB` and check that the renderer emits the [named action](../samples/validation-form/fixtures/action.json) with the current input. Rust returns the error, and the polite live region announces it. Add `C` without retyping `AB`. Submit again and check that the acceptance message appears. Neither patch resets the field, remounts it, or moves focus by itself.
+- **Native follow-up is deferred.** Retry Android with an upstream renderer that accepts A2UI 1.0. Test the SwiftUI host on a Mac with Xcode.
 
 Record the resolved packages, toolchain versions, commands, and results per target. On Web, automate the action, patch, and input checks. Check the error announcement with a screen reader and record it separately. An accessibility tree assertion alone does not prove that the message was announced.
 
@@ -62,13 +61,39 @@ Demonstrate reuse by changing a label in the example screen and rebuilding witho
 
 Source guides: [Getting started](user/getting-started.md), [Pages](user/pages.md), [Routing](user/routing.md), and [Build and deploy](user/build-and-deploy.md).
 
-1. Extend the Rust workspace with the CLI and compiler. Reuse the session runtime and host adapters from Milestone 1 in generated projects. Pin renderer packages separately from the schema. Continue on Web if native validation is blocked. Keep the three-target exit check.
-2. Implement the starter project and `new` and `check` workflows. Discover paired `.t.json` screens and `.t.rs` controllers under `app/`. Validate the app manifest and require an explicit access declaration on each controller.
-3. Generate Rust module declarations and a typed route manifest. Cover `index`, URL-neutral groups, literal precedence, and required path parameters. Reject duplicate patterns before any platform build.
-4. Validate A2UI messages, component graphs, target support, binding paths and types, and named action payloads. Generate typed page model metadata and action dispatch. Check relative bindings inside native `ChildList` templates. Do not add a macro or fragment syntax.
-5. Generate inspectable Web, Android, and iOS build projects from shared sources. Add Web preview on port `3000`. Refresh valid A2UI-only edits without recompiling Rust. Report an invalid edit at its source.
+Build the path from a new app to a checked screen and a Web bundle. Reuse the Milestone 1 runtime, WASM bridge, and React adapter. Use the validation form as the first app to replace manual registration with generated wiring.
 
-**Exit check:** A fresh starter passes `check` and builds on all three targets without host edits. An A2UI text edit refreshes the preview without a Rust build. Fixtures reject a bad binding, wrong action payload, duplicate route, and unsupported control. Errors identify the source and, for unsupported controls, the target.
+### Scope and target gates
+
+Web is the first implementation and test target. The compiler and route manifest must stay independent of the renderer. Android remains blocked at the parser. iOS still needs a SwiftUI host and a Mac test. Record both gaps in the [renderer notes](Renderer-Candidates.md). Do not emit a placeholder native project or report a native build as supported. Complete the Web checkpoint while native work is blocked. Keep the three-target exit check for the full milestone.
+
+### Work sequence
+
+| Order | Deliverable | Check before proceeding |
+| --- | --- | --- |
+| 1 | Project discovery | Add the Rust CLI and compiler. Implement `tertium new <name>` with `targets: ["web"]`. Read `tertium.json` and discover paired `.t.json` and `.t.rs` files under `app/`. Reject invalid manifests, unpaired files, and existing output directories for `new`. Test the starter outside the Tertium checkout. |
+| 2 | Routes and page contracts | Generate deterministic Rust modules and a route manifest from file paths. Cover `index`, URL-neutral groups, literal precedence, and required path parameters. Reject equivalent patterns even if their parameter names differ. Require explicit page access. Use declared Rust model types and action inputs as the source of the contract. |
+| 3 | Compiler checks | Implement `tertium check` without a platform build. Validate messages against the pinned local schemas. Then check the component graph, catalog support, binding paths and types, and resolved action arguments. Test relative bindings inside a native A2UI `ChildList` template. |
+| 4 | Generated Web project | Generate the module registration, typed dispatch, WASM entry point, and Web build files. Keep generated files outside app sources. Build with `tertium build web` and emit static files under `dist/web/`. Run the validation form through the generated path and remove its manual registration. |
+| 5 | Web preview | Implement `tertium dev web` on port `3000`. Check each screen edit against the current compiled Rust contract. Refresh valid JSON edits without rebuilding WASM. For an invalid edit, keep the last valid screen and show the source error. Recheck the contract and rebuild WASM for Rust changes. |
+
+### Compiler and host boundary
+
+Use a small explicit Rust declaration for page metadata. Limit the first page attribute and model derive to the form and list fixtures. Do not infer contracts from method bodies. Derive the compiler contract from the same Rust declarations that the runtime uses. Generate typed calls and use Cargo to check them. Generate route metadata and constructors now. Leave route transitions to Milestone 4.
+
+Replace the sample's hardcoded WASM entry point and Vite project path with generated files. Use the same generated registration for `check`, `build`, and `dev`. In preview, let a checked screen edit replace the startup screen, not the compiled action handlers. If an edit changes the Rust contract, require a Rust rebuild. This milestone does not promise to preserve drafts across a preview reload.
+
+Report errors with the source file and relevant route, component, binding path, or action. Include the target for unsupported controls. Treat schema validity and renderer support as separate checks. Keep the Basic Catalog unchanged and keep renderer versions separate from the schema pin. Limit preview overrides to development builds. Release builds bundle checked screens and do not load new screen definitions at runtime.
+
+### Exit checks
+
+- **Web workflow:** From outside the repository, create a starter, run `tertium check`, and build it. Open the generated Web bundle in Chromium and Firefox. Do not edit the host or generated files.
+- **Generated wiring:** Run the `AB` and `ABC` form test through generated dispatch. Check that the `/status` update preserves input and focus. Render a bound `ChildList` fixture with a relative text binding.
+- **Diagnostics:** Reject a missing controller, missing access declaration, duplicate route, bad binding, wrong action payload, and unsupported control. Check that the message identifies the source and target where applicable.
+- **Preview:** Change a label and check that the browser shows it without a Cargo or WASM build. Try an invalid binding and check that the last valid screen stays visible. Correct the edit and check that preview recovers.
+- **Native follow-up:** Build the same starter on Android and iOS once their host gates clear. Use the same checked sources and generated registration. Run the shared form and list checks without app-specific host edits. Until then, record the full milestone as open.
+
+Runtime navigation, protected-route handling, asynchronous page loads, custom controls, and the HTTP server stay in later milestones. Do not add a screen macro or fragment syntax.
 
 ## Milestone 3: Page state, asynchronous work, and storage
 

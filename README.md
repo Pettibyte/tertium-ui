@@ -1,6 +1,6 @@
 # Tertium
 
-Tertium v1 will build DOM interfaces on Web and native interfaces on Android and iOS from shared A2UI screens and one Rust app. This repository contains the draft design, a schema check, and development tooling. It does not yet contain the framework or CLI.
+Tertium v1 will build DOM interfaces on Web and native interfaces on Android and iOS from shared A2UI screens and one Rust app. The first working slice runs a shared form on Web. The CLI and native hosts are not yet available.
 
 ## Start here
 
@@ -8,4 +8,17 @@ Tertium v1 will build DOM interfaces on Web and native interfaces on Android and
 2. Read [Getting started](docs/user/getting-started.md) and [Create your first page](docs/user/pages.md) for the proposed developer experience. The [user guides](docs/user/) describe draft CLI commands and APIs, not features you can use today.
 3. Read [The session boundary](docs/Multi-Language.md#the-boundary-a-session-contract-not-a-shared-abi) for the split between Rust and the host. Tertium v1 supports only Rust for app logic. Prototype references in that document are historical.
 4. Read the [v1 development plan](docs/Plan.md) for the build sequence and release checks. Start with the [shared validation form](docs/Plan.md#milestone-1-shared-validation-form).
+
+## Run the Web example
+
+From the repository root in the [devcontainer](.devcontainer/README.md), run:
+
+```sh
+npm --prefix hosts/web ci
+npm --prefix hosts/web run dev
+```
+
+Open `http://localhost:3000`. Enter `AB` and select **Check code**. The error appears without clearing the field. Add `C` and submit again. The status changes to **Code accepted.**
+
+Run `cargo test --workspace --locked` for the Rust tests. Run `npm --prefix hosts/web test` to build the example and test it in Chromium and Firefox. The [sample notes](samples/validation-form/README.md) explain the wiring and the remaining accessibility check.
 
