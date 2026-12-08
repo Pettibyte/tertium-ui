@@ -2,17 +2,17 @@
 
 Use one Tertium project to build a Web app, an Android app, and an iOS app. If your project has HTTP endpoints, build the server separately.
 
-> This guide sketches the proposed Tertium CLI. Commands, paths, and output are examples, not features of the current prototype.
+> See the [README](../../README.md#try-the-development-cli) for current `ttm` commands. Native builds and the server build in this guide are planned.
 
 ## Check and preview your app
 
 From the project root, run these commands in the devcontainer:
 
 ```console
-$ tertium check
+$ ttm check
 Checked 3 screens and 2 HTTP endpoints
 
-$ tertium dev web
+$ ttm dev web
 Web preview: http://localhost:3000
 Watching app/ for screen changes
 ```
@@ -24,19 +24,19 @@ Watching app/ for screen changes
 Build the Web bundle and a signed Android release:
 
 ```console
-$ tertium build web --release
+$ ttm build web
 Web bundle: dist/web/
 
-$ tertium build android --release
+$ ttm build android --release
 Android App Bundle: dist/android/my-app.aab
 ```
 
-Use `tertium build android` without `--release` to get a debug APK for testing. Supply Android release signing credentials through your build environment. Tertium generates the platform projects during the build. You can inspect them, but you do not edit them to release the app.
+Use `ttm build android` without `--release` to get a debug APK for testing. Supply Android release signing credentials through your build environment. Tertium generates the platform projects during the build. You can inspect them, but you do not edit them to release the app.
 
 On a Mac with Xcode and signing credentials, run:
 
 ```console
-$ tertium build ios --release
+$ ttm build ios --release
 iOS archive: dist/ios/my-app.xcarchive
 ```
 
@@ -51,7 +51,7 @@ Publish `dist/web/` to your static host. Serve `.wasm` files as `application/was
 Build the [HTTP server](http-server.md) for the operating system and architecture of your deployment host. For example, build on Linux x86-64 for a Linux x86-64 host:
 
 ```console
-$ tertium build server --release
+$ ttm build server --release
 HTTP server (Linux x86-64): dist/server/my-app-server
 ```
 

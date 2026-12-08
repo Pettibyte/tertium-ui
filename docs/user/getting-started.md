@@ -2,14 +2,14 @@
 
 Start with one screen and preview it in a browser. The same project can also build Android and iOS apps. You do not need to set up an HTTP server or an identity provider to start.
 
-> This guide describes the draft Tertium CLI and `tertium.json` format. This repository does not implement them yet.
+> The development CLI is `ttm`. See the [README](../../README.md#try-the-development-cli) for the current Web workflow. This guide also describes planned features.
 
 ## 1. Create a project
 
 Start in a directory where the Tertium CLI is available. Run:
 
 ```console
-$ tertium new my-app
+$ ttm new my-app
 Created my-app/
 ```
 
@@ -71,10 +71,10 @@ Keep signing credentials, session secrets, and deployment secrets out of `tertiu
 From the project root, run:
 
 ```console
-$ tertium check
-Checked 1 screen and 0 HTTP endpoints
+$ ttm check
+Checked 1 screen(s)
 
-$ tertium dev web
+$ ttm dev web
 Web preview: http://localhost:3000
 Watching app/ for screen changes
 ```

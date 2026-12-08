@@ -14,7 +14,7 @@ use tertium_compiler::{Page, Project, check_screen, discover};
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("tertium: {error}");
+        eprintln!("ttm: {error}");
         std::process::exit(1);
     }
 }
@@ -61,7 +61,7 @@ fn run() -> Result<(), String> {
         ["build" | "dev", target] => Err(format!(
             "Target {target:?} is not supported by this development CLI"
         )),
-        _ => Err("Usage: tertium new <name> | check | build web | dev web".into()),
+        _ => Err("Usage: ttm new <name> | check | build web | dev web".into()),
     }
 }
 

@@ -71,11 +71,11 @@ The generated starter runs from a separate app directory and references the loca
 
 | Deliverable | What it does |
 | --- | --- |
-| Project discovery | `tertium new <name>` creates a Web starter. The compiler reads `tertium.json` and finds paired `.t.json` and `.t.rs` files under `app/`. It rejects invalid manifests and unpaired files. |
+| Project discovery | `ttm new <name>` creates a Web starter. The compiler reads `tertium.json` and finds paired `.t.json` and `.t.rs` files under `app/`. It rejects invalid manifests and unpaired files. |
 | Routes and page contracts | The CLI generates Rust modules and route metadata from file paths. Discovery handles `index`, URL-neutral groups, literal precedence, and required path parameters. It rejects equivalent route patterns. Rust declarations define page access, model types, and action inputs. |
-| Compiler checks | `tertium check` validates against pinned local schemas without a platform build. It checks component references, supported controls, binding types, action arguments, `ChildList` scopes, and `VisibilityContainer` properties. |
-| Generated Web project | `tertium build web` generates registration, typed dispatch, and the WASM entry point. It builds static files under `dist/web/`. The Milestone 1 example remains a separate host regression test. |
-| Web preview | `tertium dev web` serves on port `3000`. Valid screen edits refresh without a WASM rebuild if registration stays the same. Invalid edits show a diagnostic and leave the last valid screen available. Rust changes trigger a new contract check and WASM build. |
+| Compiler checks | `ttm check` validates against pinned local schemas without a platform build. It checks component references, supported controls, binding types, action arguments, `ChildList` scopes, and `VisibilityContainer` properties. |
+| Generated Web project | `ttm build web` generates registration, typed dispatch, and the WASM entry point. It builds static files under `dist/web/`. The Milestone 1 example remains a separate host regression test. |
+| Web preview | `ttm dev web` serves on port `3000`. Valid screen edits refresh without a WASM rebuild if registration stays the same. Invalid edits show a diagnostic and leave the last valid screen available. Rust changes trigger a new contract check and WASM build. |
 
 ### Compiler and host boundary
 
@@ -122,14 +122,15 @@ Source guides: [Routing](user/routing.md), [Navigation](user/navigation.md), [Si
 2. Apply the app's Rust access hook for `Allow`, `SignInRequired`, and `Forbidden`. Keep the intended destination through app-owned sign-in. Check the policy again before opening it. Leave business authorization to the app and its backend.
 3. Handle Android App Links, iOS Universal Links, and direct browser visits. Generate mobile link declarations and association files. Let the app team provide IDs, signing details, and the HTTPS origin. The app team publishes the files.
 4. Give incoming links priority over an app-saved route and the default route. Apply the same access policy to cold starts, warm links, restored routes, and drawer navigation.
+5. Move static starter and Web files out of `generate.rs`. Use MiniJinja for text that needs substitutions or branches. Use `quote!` for generated Rust and `serde_json` for JSON. Defer a shared template system until a second host needs it.
 
-**Exit check:** The same record URL works on a cold launch, a warm launch, and in the browser without the app installed. A signed-out user returns to the intended record only if the policy allows it. Test denial, unknown URLs, Back, and destination replacement on each host.
+**Exit check:** The same record URL works on a cold launch, a warm launch, and in the browser without the app installed. A signed-out user returns to the intended record only if the policy allows it. Test denial, unknown URLs, Back, and destination replacement on each host. Check that `ttm new`, `ttm check`, `ttm build web`, and `ttm dev web` still work after the file extraction.
 
 ## Milestone 5: Catalog extensions, themes, and localization
 
 Source guides: [Layout](user/layout.md), [Custom controls](user/custom-controls.md), [Themes](user/themes.md), and [Pages](user/pages.md).
 
-1. Generate host registration from one custom catalog declaration. Require an implementation for every selected target. Publish the supported Basic Catalog subset by target. Keep `Row` horizontal and `Column` vertical.
+1. Generate host registration from one custom catalog declaration. Require an implementation for every selected target. Replace the compiler's hard-coded control list with a versioned support manifest for each renderer. Key each entry by catalog ID and component name. Test the manifest against renderer registration. Do not infer support from filenames or catalog entries alone. Publish the supported Basic Catalog subset by target. Keep `Row` horizontal and `Column` vertical.
 2. Build `DataGrid` as a Tertium control. Declare fields, summary fields, and row actions once. Show a table at wide widths and summary cards with access to the full record at narrow widths. Keep row identity, reading order, and focus across layout changes.
 3. Supply a reusable performance chart for the banking workflow. Use standard controls for the date range. Update the chart, text summary, and accessible data view together. Do not add point selection, pan, or zoom.
 4. Map shared light and dark theme tokens to the shell and renderer hooks. Honor system appearance, text size, contrast, visible focus, and usable touch targets. Keep platform defaults where controls lack optional typography or density hooks. Do not add per-control theme overrides.

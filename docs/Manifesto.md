@@ -1,6 +1,6 @@
 # The Third Way: Write Once, Run Everywhere
 
-## The False Choice
+## The Current Choices
 
 Cross-platform UI development has always demanded a compromise.
 
@@ -23,7 +23,6 @@ The foundation is [A2UI](https://a2ui.org/), an existing standard for describing
 A2UI provides a shared vocabulary for interface semantics: buttons, inputs, text, images, containers, and actions. Each platform renders the same description with its own controls.
 
 A2UI also provides [platform-specific renderers](https://a2ui.org/concepts/sdks/#renderer-sdk) for web (React, Angular, Lit), Flutter, SwiftUI, and Jetpack Compose.
-
 
 Layout uses the A2UI Basic Catalog unchanged, providing a robust set of controls, and we augment with app framework concepts for navigation, deep links, hamburger-menu drawers, and narrowly-scoped layout additions.
  
@@ -53,6 +52,6 @@ We can preserve the strengths of each platform without fragmenting the developer
 
 **One source. One declarative UI model. Real web. Real native.**
 
-We don't have to choose between the two paradigms anymore. That's why we call it Tertium: Latin for “the third one.”
+We don't have to choose between the two paradigms anymore. That's why we call it Tertium: Latin for "the third one."
 
 **We can have it all.**

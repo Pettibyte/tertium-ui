@@ -14,7 +14,7 @@ impl Drop for Scratch {
 }
 
 fn cli(cwd: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tertium"))
+    Command::new(env!("CARGO_BIN_EXE_ttm"))
         .args(args)
         .current_dir(cwd)
         .output()

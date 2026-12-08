@@ -1,4 +1,7 @@
-//! Check the component graph and its use of the Rust contract for the Web target.
+//! Check a Web screen in three passes: A2UI schema, component graph, and Rust types.
+//!
+//! The schema checks the wire format. This module checks what the Web host can
+//! render and whether each binding or action agrees with the Rust contract.
 
 use crate::schema;
 use serde_json::{Map, Value};
@@ -18,6 +21,7 @@ pub fn check_screen(path: &Path, surface: &Value, contract: &Value) -> Result<()
 }
 
 fn check(message: &Value, contract: &Value) -> Result<(), String> {
+    // Check the wire shape first so later passes can rely on required A2UI fields.
     schema::validate(message)?;
     let components = message["createSurface"]["components"]
         .as_array()
@@ -32,6 +36,7 @@ fn check(message: &Value, contract: &Value) -> Result<(), String> {
         if id.is_empty() {
             return Err("component ID must not be empty".into());
         }
+        // A valid catalog entry does not mean that the compiler and host support it.
         if !matches!(
             kind,
             "Column"
@@ -62,7 +67,10 @@ fn check(message: &Value, contract: &Value) -> Result<(), String> {
             ));
         }
     }
+    // Reject broken links and cycles before the binding walk follows child references.
     check_graph(&nodes)?;
+
+    // Check the Rust descriptors before using them to resolve paths or compare types.
     let model = contract
         .get("model")
         .ok_or("Rust contract needs a model descriptor")?;
@@ -79,6 +87,7 @@ fn check(message: &Value, contract: &Value) -> Result<(), String> {
         descriptor(params).map_err(|e| format!("Rust contract action {action:?}: {e}"))?;
     }
 
+    // The root starts in page scope. A template can give its child an item scope.
     let mut pending = vec![("root", model)];
     let mut checked = BTreeSet::new();
     while let Some((id, scope)) = pending.pop() {
@@ -96,6 +105,7 @@ fn check(message: &Value, contract: &Value) -> Result<(), String> {
             .check_node(node)
             .map_err(|e| format!("component {id:?}: {e}"))?;
         for edge in edges(node).into_iter().rev() {
+            // A template path selects a list. Its child uses the list's item type.
             let scope = if let Some(path) = edge.template {
                 let target = context
                     .resolve(path)
@@ -116,7 +126,8 @@ struct Edge<'a> {
 }
 
 fn edges(node: &Value) -> Vec<Edge<'_>> {
-    // Only graph properties from the supported catalogs count as references.
+    // Follow only catalog-defined child references. A template still links to
+    // a component, but it also carries the path that sets the child's scope.
     match node["component"].as_str() {
         Some("Row" | "Column" | "List") => match &node["children"] {
             Value::Array(ids) => ids
@@ -149,6 +160,8 @@ fn check_graph(nodes: &BTreeMap<&str, &Value>) -> Result<(), String> {
     if !nodes.contains_key("root") {
         return Err("missing root component with ID \"root\"".into());
     }
+    // A finish entry keeps each node active until all its descendants are checked.
+    // An edge to an active node is a cycle. An edge to a finished node is reuse.
     let mut pending = vec![("root", false)];
     let mut active = BTreeSet::new();
     let mut done = BTreeSet::new();
@@ -175,12 +188,14 @@ fn check_graph(nodes: &BTreeMap<&str, &Value>) -> Result<(), String> {
             pending.push((edge.child, false));
         }
     }
+    // A valid definition can still be an orphan if no path from root reaches it.
     if let Some(id) = nodes.keys().find(|id| !done.contains(**id)) {
         return Err(format!("component {id:?} is unreachable from root"));
     }
     Ok(())
 }
 
+// Descriptors represent types, not values. A one-element array describes every item in a Vec.
 fn descriptor(value: &Value) -> Result<(), String> {
     match value {
         Value::String(kind)
@@ -207,6 +222,7 @@ struct Bindings<'a> {
 
 impl<'a> Bindings<'a> {
     fn resolve(&self, path: &str) -> Result<&'a Value, String> {
+        // A leading slash starts at the page model, even inside a template.
         let mut current = if path.starts_with('/') {
             self.model
         } else {
@@ -216,6 +232,7 @@ impl<'a> Bindings<'a> {
         for raw in path.split('/').filter(|s| !s.is_empty()) {
             let token = pointer_segment(raw)
                 .ok_or_else(|| format!("binding {path:?}: invalid pointer escape"))?;
+            // Reject names that overlap with the JavaScript object prototype chain.
             if matches!(token.as_str(), "__proto__" | "prototype" | "constructor") {
                 return Err(format!(
                     "binding {path:?}: segment {token:?} is not supported for target web"
@@ -251,6 +268,7 @@ impl<'a> Bindings<'a> {
             }
             Ok::<(), String>(())
         };
+        // Check the types that bindings must resolve to, not just the syntax of @path.
         match node["component"].as_str() {
             Some("Text") => check(node, "text", &string)?,
             Some("TextField") => {
@@ -278,6 +296,7 @@ impl<'a> Bindings<'a> {
             Some("VisibilityContainer") => check(node, "visible", &boolean)?,
             _ => {}
         }
+        // Accessibility properties and check conditions can bind to the same model.
         let access = &node["@accessibility"];
         for key in ["label", "description"] {
             check(access, key, &string).map_err(|e| format!("@accessibility: {e}"))?;
@@ -305,6 +324,7 @@ impl<'a> Bindings<'a> {
             self.check_value(message, string)
                 .map_err(|e| format!("action {name:?} userMessage: {e}"))?;
         }
+        // An omitted context supplies no arguments. Required Rust parameters still need values.
         let empty = Value::Object(Map::new());
         self.check_object(
             event.get("context").unwrap_or(&empty),
@@ -317,6 +337,7 @@ impl<'a> Bindings<'a> {
         if value.get("@call").is_some() {
             return Err(unsupported_call(value));
         }
+        // A binding compares the declared source type. A literal checks the JSON value itself.
         if let Some(binding) = value.get("@path") {
             let path = binding
                 .as_str()
@@ -358,6 +379,7 @@ impl<'a> Bindings<'a> {
         let fields = value
             .as_object()
             .ok_or_else(|| format!("expected an object, found {value}"))?;
+        // Object checks require an exact field set, including nested action arguments.
         for key in fields.keys() {
             if !expected.contains_key(key) {
                 return Err(format!("unexpected field {key:?}"));
@@ -381,6 +403,7 @@ fn unsupported_call(value: &Value) -> String {
     )
 }
 
+// Compare nested type shapes. An integer can satisfy a number type, but not the reverse.
 fn compatible(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
         (Value::Object(a), Value::Object(e)) => {

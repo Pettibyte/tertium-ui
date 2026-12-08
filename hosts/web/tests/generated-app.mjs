@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, firefox } from '@playwright/test';
 
-const cli = resolve(process.argv[2] ?? 'target/debug/tertium');
+const cli = resolve(process.argv[2] ?? 'target/debug/ttm');
 const scratch = await mkdtemp(join(tmpdir(), 'tertium-web-'));
 const app = join(scratch, 'example');
 const screenPath = join(app, 'app/index.t.json');

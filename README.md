@@ -17,12 +17,20 @@ In the [devcontainer](.devcontainer/README.md), install the CLI from the Tertium
 cargo install --locked --path crates/tertium-cli
 mkdir -p /tmp/tertium-apps
 cd /tmp/tertium-apps
-tertium new my-app
+ttm new my-app
 cd my-app
-tertium check
-tertium build web
-tertium dev web
+ttm check
+ttm build web
+ttm dev web
 ```
+
+If another tool uses `ttm`, use the full path to the Tertium executable or add a shell alias:
+
+```sh
+alias tertium="$HOME/.cargo/bin/ttm"
+```
+
+If Cargo installs binaries in a different directory, use that path in the alias.
 
 The app references the local checkout. `build web` writes static files to `dist/web/`. `dev web` serves the app on port `3000`. A valid label edit refreshes preview without rebuilding WASM. Keep generated files under `.tertium/` out of source control.
 

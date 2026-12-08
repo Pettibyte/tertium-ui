@@ -8,4 +8,4 @@ A write-once, run-anywhere UI framework, using A2UI renderers on a broad array o
 
 ## Code Style
 
-Add comments that orient a reader: a module doc that names the file's responsibility and its boundary, a doc comment for each public item's contract, and a whole-line note for any invariant a later edit could break; never restate what the code already says, and add comments without changing logic.
+Add comments that orient a reader: a module doc that names the file's responsibility and its boundary, a doc comment for each public item's contract, a whole-line note for any invariant a later edit could break, and useful signposts in the logic itself even if it restates the code.
