@@ -176,15 +176,91 @@ The list example explicitly saves one filter preference and shows it after reloa
 
 ## Milestone 4: App shell, access checks, and links
 
-Source guides: [Routing](user/routing.md), [Navigation](user/navigation.md), [Sign in and protect a page](user/auth.md), and [App lifecycle](user/app-lifecycle.md).
+Source guides: [Routing](user/routing.md), [Navigation](user/navigation.md), [Sign in and protect a page](user/auth.md), [App lifecycle](user/app-lifecycle.md), and [Build and deploy](user/build-and-deploy.md). Treat their API examples as drafts.
 
-1. Match and decode URLs from the generated route manifest. Add typed navigation and a drawer with declared destinations. Reject drawer entries that require parameters. Keep stack and Back behavior in the host. Report committed routes to Rust.
-2. Apply the app's Rust access hook for `Allow`, `SignInRequired`, and `Forbidden`. Keep the intended destination through app-owned sign-in. Check the policy again before opening it. Leave business authorization to the app and its backend.
-3. Handle Android App Links, iOS Universal Links, and direct browser visits. Generate mobile link declarations and association files. Let the app team provide IDs, signing details, and the HTTPS origin. The app team publishes the files.
-4. Give incoming links priority over an app-saved route and the default route. Apply the same access policy to cold starts, warm links, restored routes, and drawer navigation.
-5. Move static starter and Web files out of `generate.rs`. Use MiniJinja for text that needs substitutions or branches. Use `quote!` for generated Rust and `serde_json` for JSON. Defer a shared template system until a second host needs it.
+### Scope and target gates
 
-**Exit check:** The same record URL works on a cold launch, a warm launch, and in the browser without the app installed. A signed-out user returns to the intended record only if the policy allows it. Test denial, unknown URLs, Back, and destination replacement on each host. Check that `ttm new`, `ttm check`, `ttm build web`, and `ttm dev web` still work after the file extraction.
+The first checkpoint is Web in Chromium and Firefox. Extend `samples/approval-list/` with a public home, the approvals list, a protected detail route, and a public sign-in page. Use an app-owned test verifier and records. No identity provider, HTTP server, or full approval workflow is necessary for this checkpoint.
+
+Android remains blocked at the A2UI parser. iOS needs a SwiftUI host and a Mac test. The [renderer notes](Renderer-Candidates.md) track these gates. Mobile link generation and signed-device checks remain open after the Web checkpoint. The [v1 release criteria](Tertium-Design.md#release-acceptance-criteria) do not change.
+
+### 1. Extract starter and Web files
+
+**Code and dependencies.** Start with `starter` and `web` in `crates/tertium-cli/src/generate.rs`. This step does not depend on routing. Move static files out of Rust strings. Copy them unchanged. Use MiniJinja only for text that needs substitutions or branches. Use `quote!` for generated Rust and `serde_json` for generated JSON. Do not add a shared template system.
+
+**Rust checks.** Extend `crates/tertium-cli/tests/starter.rs`. Generate a starter outside the checkout and run `ttm check`. Check that the extracted files land at the expected paths and that substituted values survive quoting.
+
+**Browser checks.** Run `ttm build web` and `ttm dev web` on the generated starter. Use `hosts/web/tests/generated-app.mjs` to check form submission and preview refresh before the routing changes.
+
+### 2. Generate typed destinations and match URLs
+
+**Code and dependencies.** Extend discovery in `tertium-compiler/src/project.rs` and route generation in `tertium-cli/src/generate.rs`. Reuse the discovered patterns and their checked parameters. Keep the existing validation for flat drawer entries in manifest order. Reject entries that name missing pages or need path parameters.
+
+Generate one named argument struct per parameterized route. A controller can call `ctx.navigate(routes::ApprovalDetail { request_id })` without writing a URL. Generate a distinct Rust type for each path parameter, such as `ApprovalDetailRequestId`. It wraps one decoded segment. It does not prove that the record exists or grant access. The app converts raw action input at the route boundary. The same argument struct supplies the typed parameters to `load` and to the page's access hook. Routes without parameters need only a unit struct.
+
+Each generated destination converts to a common route value. The app does not match on an exhaustive route enum or pass string route IDs. Generate names from URL patterns, not discovery order or group names. Report naming collisions at both source paths. Extend `tertium/src/context.rs` and the wrappers in `tertium-macros/src/lib.rs` to use the existing owned `ActionContext`. Keep route arguments out of A2UI action payload contracts. Keep existing handlers and `load` hooks valid.
+
+Put one matcher and URL formatter in Rust, backed by the generated route table. Match literal segments before parameters. Split the path before decoding and decode each segment once. Reject malformed escapes and invalid UTF-8. Round-trip supported values as single path segments. Use path parameters only. Queries and fragments do not supply route arguments.
+
+**Rust checks.** Extend `tertium-compiler/tests/discovery.rs` and the authoring and CLI tests. Cover groups, `index`, literal precedence, unknown paths, missing segments, and malformed escapes. Round-trip encoded values without creating extra segments. Compile a destination with named fields. Reject a missing field and a parameter of the wrong type. Add an unrelated route and check that the original caller still compiles. No browser is necessary for these checks.
+
+### 3. Open pages through the session and keep history in the host
+
+**Code and dependencies.** Use step 2 in `generate.rs`, `tertium-session/src/lib.rs` and `src/page.rs`, `hosts/web/bridge/src/lib.rs`, and `hosts/web/src/react/host.tsx`. Generate one checked page factory per route instead of wiring only `/`. Bundle the screens, seeds, actions, and load hooks. Keep `ttm check` independent of the Web build.
+
+Extend the versioned session contract for route requests and commit reports. Use the existing ordered queue. Rust resolves the requested destination before the host commits it. The Web shell uses browser history for push, replace, and Back or Forward. Rust holds the active route and page instance, not a second stack. The host reports each accepted commit once. The session rejects a commit for a superseded request. A commit report does not start another route request. On Back or Forward, check the candidate before mounting its surface. Use a shell not-found state for unknown local URLs. Do not silently open `/`.
+
+Reuse page invalidation from Milestone 3. Close the old page before canceling its requests. Open a fresh instance for each committed page and run `load` after attachment. Keep the shell mounted across page changes. Do not preserve drafts across route changes. Keep same-page recovery and view recreation unchanged. If a sequence gap interrupts a route commit, close the session rather than replay a history change.
+
+**Rust checks.** Extend `tertium-session/tests/page_session.rs`. Check route parameters at `load`, fresh page IDs, one load after attachment, and rejection of late actions, navigation requests, and results from the old page. Check that recovery does not reissue navigation.
+
+**Browser checks.** Open a detail page from an A2UI action. Check the URL and displayed ID. Navigate with the drawer, Back, and Forward. Check replacement without an extra history entry. Open the drawer with a keyboard, dismiss it, and check focus return. After a route change, check that focus goes to the new page and cannot reach the old page.
+
+### 4. Guard route entry and resume after sign-in
+
+**Code and dependencies.** Use steps 2 and 3 in `tertium/src/lib.rs`, `tertium/src/context.rs`, `tertium-macros/src/lib.rs`, and `tertium-cli/src/generate.rs`. Enforce access in the session before page creation. Keep `PageAccess::Public` and `PageAccess::Authenticated`. Add a synchronous Rust hook for authenticated routes. The hook gets typed destination arguments and reads app-owned session state. It returns `Allow`, `SignInRequired`, or `Forbidden`. Require one public sign-in page and a hook when an app declares protected routes. Reject duplicate sign-in markers.
+
+Check access on every route entry, including history traversal. Do not check again before each A2UI action. The app owns session freshness and its business authorization. Its backend still authorizes record access and changes. Tertium does not supply a `CurrentUser` type or store credentials. The sign-in handler can await the app verifier, update app state, and call `resume_after_sign_in` with a typed fallback.
+
+Keep one pending destination in memory. For `SignInRequired` on a push, push sign-in instead of the blocked URL. If the browser already shows the blocked URL on startup or traversal, replace that entry with sign-in. A newer request that needs sign-in replaces the pending destination. Leaving sign-in without resuming discards it. On resume, consume and check the pending destination. If none is pending, check the fallback. Replace the sign-in history entry on success. For `Forbidden`, show an access-denied state without opening the protected page. If resume returns `SignInRequired` again, keep the intended destination and stay on sign-in without adding history.
+
+**Rust checks.** Check invalid sign-in declarations at compile time. Test all three access decisions, pending destination replacement and cancellation, fallback, and a second policy call on resume. Use counters to prove that a denied page never creates its model or runs `load`. Check that an obsolete sign-in page cannot resume navigation.
+
+**Browser checks.** Visit a protected detail URL while signed out. Submit a failed sign-in, then a successful sign-in. Check that the intended record opens only when the hook allows it. In a separate run, return `Forbidden` after successful verification. Check the denial state and the absence of protected content. Use Back and Forward to check that sign-in does not form a redirect loop.
+
+### 5. Resolve startup, app-saved routes, and Web links
+
+**Code and dependencies.** Use the matcher, session entry path, and access checks from steps 2–4. Extend the generated bootstrap and preview in `tertium-cli/src/generate.rs` and `src/main.rs`. Extend the Web adapter and reuse the storage request path in `tertium/src/context.rs` and `hosts/web/src/requests.ts`.
+
+Resolve startup in this order: explicit incoming URL, one optional app-supplied saved destination, then `/`. On Web, a direct visit to a non-root path is explicit. Treat a fresh visit to `/` as the landing page unless the host has explicit route intent. An explicit unknown URL shows not found and does not fall through to a saved route. Treat an invalid saved destination as absent. Do not fall through after access denies a valid destination.
+
+Let the app opt in to a startup callback that returns one typed destination or none. Provide only the existing storage API for that callback. Use the existing request queue before the first page attaches. Do not mount a temporary page to read storage. The app chooses what to save and handles read failures. Use the route formatter and matcher to save and read a path, not a generated route index. The framework does not store routes, drafts, or pending actions. Foreground return alone does not reopen a page.
+
+Use the same route entry path for links delivered to an open host. On Web, a normal direct visit starts a session. Links handled inside the current app and browser history traversal use the current session. The static host serves `index.html` on direct route visits. It excludes assets and APIs from that fallback.
+
+Keep preview overrides keyed by route. A checked screen-only edit refreshes preview without a WASM rebuild if its wiring stays the same. Invalid edits leave the last checked screens available. Changes to the route table or compiled wiring require a rebuild or an explicit preview restart. Release builds use bundled screens only.
+
+**Rust checks.** Test link precedence over a saved route, saved route precedence over `/`, and invalid saved data. Check that an unknown explicit URL does not read storage or open the default. Check that a valid saved protected route uses the same access hook as a direct link.
+
+**Browser checks.** Serve the production bundle with route fallback. Paste the detail URL into a fresh tab and reload it. Save a different route through the sample, then check launch at `/` and launch at the detail URL. Check that a same-session link does not restart the app. Use the generated preview to edit a detail label, then introduce and fix a bad binding. Check that valid text changes do not rebuild WASM.
+
+### 6. Generate mobile link files and check platform handoff
+
+**Code and dependencies.** This step follows steps 2–5 and the native renderer and host gates. Extend the project manifest in `tertium-compiler/src/project.rs` and the native project generation that will follow `tertium-cli/src/generate.rs`. Reuse `links.origin`, `android.applicationId`, and `ios.bundleId`. Accept the Android signing certificate fingerprint and Apple application identifier from the app team. Do not put signing secrets in the manifest.
+
+Generate the Android intent filter and `assetlinks.json`. Generate the Apple Associated Domains entitlement and `apple-app-site-association`. The app team publishes both files under `/.well-known/` on its HTTPS origin. Feed cold and warm Android intents and iOS Universal Links into the same route entry path. Each native host owns its own stack and Back behavior. Keep the shared screens unchanged.
+
+**Rust checks.** Use fixture app IDs, origin, and signing identifiers to check generated declarations and association files. Check that missing inputs produce a source diagnostic for the selected target. These tests do not prove OS association.
+
+**Device checks.** Use signed Android and iOS installs with published association files. Open the same record URL on cold and warm launches. Check saved-route precedence, sign-in and denial, unknown in-app routes, Back, and destination replacement. Remove the app and check that the URL opens the record route in the browser. A browser test alone cannot prove mobile handoff.
+
+### Exit checks and simplicity review
+
+**Web checkpoint.** Run the Rust workspace tests and the generated flow in Chromium and Firefox. Record the results for typed navigation, access, startup precedence, direct links, history, and preview. Keep the Milestone 3 lifecycle, storage, and recovery tests as regressions. Record a manual screen-reader check for the drawer and route changes separately from DOM assertions.
+
+**Native follow-up remains open.** Record generation and signed-device results by target when the renderer gates clear. Do not count the Web checkpoint as native support.
+
+**For human review.** The named route structs meet the authoring requirements without exposing a public route enum. Per-parameter Rust types add generated code. Keep them as thin segment types, not a custom parser or a domain ID framework. Saved-route startup adds a pre-page storage path. Keep it to one optional read phase, not a startup scheduler. Keep MiniJinja local to files with substitutions. Do not add a second history stack, an async access engine, or a framework identity store.
 
 ## Milestone 5: Catalog extensions, themes, and localization
 

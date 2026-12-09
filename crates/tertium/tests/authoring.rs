@@ -41,12 +41,16 @@ mod form {
 }
 
 mod empty_model {
-    use tertium::{PageAccess, Updates, json};
+    use tertium::{AccessDecision, PageAccess, Updates, json};
 
     struct Page;
 
     #[tertium::page(access = PageAccess::Authenticated)]
     impl Page {
+        fn access() -> AccessDecision {
+            AccessDecision::Allow
+        }
+
         fn reset() -> Updates {
             vec![("/label".into(), json!(""))]
         }
@@ -80,18 +84,22 @@ fn compiler_contract_uses_declared_types_and_names() {
     assert_eq!(
         form::__tertium_contract(),
         json!({
-            "access": "public",
+            "access": "public", "signIn": false, "accessHook": false,
             "model": {"label": "string", "rows": [row], "type": "string"},
             "actions": {"submit": {"rows": [row], "reference": "string", "type": "string"}},
         })
     );
     assert_eq!(
         empty_model::__tertium_contract(),
-        json!({"access": "authenticated", "model": {}, "actions": {"reset": {}}})
+        json!({"access": "authenticated", "signIn": false, "accessHook": true, "model": {}, "actions": {"reset": {}}})
+    );
+    assert_eq!(
+        empty_model::__tertium_access(&tertium::Route::new("/", [])).unwrap(),
+        tertium::AccessDecision::Allow
     );
     assert_eq!(
         read_only::__tertium_contract(),
-        json!({"access": "public", "model": {}, "actions": {}})
+        json!({"access": "public", "signIn": false, "accessHook": false, "model": {}, "actions": {}})
     );
 }
 

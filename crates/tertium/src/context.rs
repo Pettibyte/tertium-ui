@@ -1,9 +1,9 @@
 //! Page-scoped updates and typed calls to host capabilities.
 
-use crate::{Updates, Value};
+use crate::{Route, Updates, Value};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, marker::PhantomData};
-use tertium_session::{HostValue, PageContext, RequestKind};
+use tertium_session::{HostValue, NavigationMode, PageContext, RequestKind};
 
 pub use tertium_session::RequestError;
 
@@ -41,6 +41,22 @@ impl<Model> ActionContext<Model> {
     /// Publish an ordered batch of updates for this page instance.
     pub fn update(&self, updates: Updates) {
         self.page.update(updates);
+    }
+
+    /// Request a destination in a new history entry.
+    pub fn navigate(&self, destination: impl Into<Route>) {
+        self.page.navigate(destination.into(), NavigationMode::Push);
+    }
+
+    /// Request a destination in the current history entry.
+    pub fn replace(&self, destination: impl Into<Route>) {
+        self.page
+            .navigate(destination.into(), NavigationMode::Replace);
+    }
+
+    /// From the sign-in page, retry the pending destination or use the fallback.
+    pub fn resume_after_sign_in(&self, fallback: impl Into<Route>) {
+        self.page.resume_after_sign_in(fallback.into());
     }
 
     /// Get the host capabilities for this page.
@@ -115,6 +131,12 @@ impl std::error::Error for StorageError {
 }
 
 impl Storage {
+    /// Build the storage capability for a generated startup adapter.
+    #[doc(hidden)]
+    pub fn __from_page(page: PageContext) -> Self {
+        Self { page }
+    }
+
     /// Read a typed value. An absent key returns `Ok(None)`.
     pub async fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StorageError> {
         let key = storage_key(key)?;

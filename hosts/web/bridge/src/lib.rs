@@ -1,9 +1,8 @@
 //! The Rust side of the Web boundary: WASM bindings for a Tertium app session.
 //!
 //! The boundary passes JSON text, because `wasm-bindgen` cannot move Rust
-//! structs across it, and every error becomes a JS `throw`. Nothing here knows
-//! an app: the app crate registers the handlers, and `hosts/web/src/react/host.tsx`
-//! is the matching JS adapter.
+//! structs across it, and every error becomes a JS `throw`. The bridge leaves
+//! route resolution to the session and browser history to the Web host.
 
 use tertium_session::TertiumAppSession;
 use wasm_bindgen::prelude::*;
@@ -24,7 +23,7 @@ impl From<TertiumAppSession> for WebAppSession {
 
 #[wasm_bindgen]
 impl WebAppSession {
-    /// The startup surface as JSON text, for the host to hand to its renderer.
+    /// Legacy access to a single-page session's startup surface.
     pub fn surface_json(&self) -> Result<String, String> {
         self.0
             .surface_json()
@@ -32,7 +31,7 @@ impl WebAppSession {
             .map_err(|err| err.to_string())
     }
 
-    /// Dispatch one action, given as the JSON an A2UI renderer reports.
+    /// Dispatch a legacy single-page action as JSON from an A2UI renderer.
     ///
     /// The text decodes into a [`tertium_session::Action`], so it must carry
     /// exactly the `name`, `surfaceId`, `sourceComponentId`, and `context`
@@ -50,29 +49,31 @@ impl WebAppSession {
         self.0.set_session_id(id).map_err(|err| err.to_string())
     }
 
-    /// Export state without initiating work.
+    /// Export the active page without initiating work. A routed session must commit a page first.
     pub fn snapshot_json(&self) -> Result<String, String> {
         let snapshot = self.0.snapshot().map_err(|err| err.to_string())?;
         serde_json::to_string(&snapshot).map_err(|err| err.to_string())
     }
 
-    /// Dispatch one ordered event without waiting for async work to finish.
+    /// Dispatch one ordered event and return its batch as JSON.
+    ///
+    /// Startup and navigation can yield a route request. The Web host must apply
+    /// the history change and report its commit through this same entry point.
+    /// Only the commit batch can supply a new page to render.
     pub fn dispatch_event_json(&mut self, json: &str) -> Result<String, String> {
-        let event = serde_json::from_str(json).map_err(|err| err.to_string())?;
-        let batch = self
-            .0
-            .dispatch_event(event)
-            .map_err(|err| err.to_string())?;
+        let event: tertium_session::Event =
+            serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let batch = self.0.dispatch_event(event).map_err(|err| err.to_string())?;
         serde_json::to_string(&batch).map_err(|err| err.to_string())
     }
 
-    /// Take a snapshot and interrupt requests from batches the host skipped.
+    /// Recover the active page and interrupt skipped requests. Route commits cannot be replayed.
     pub fn recover_json(&mut self, watermark: u32) -> Result<String, String> {
         let snapshot = self.0.recover(watermark).map_err(|err| err.to_string())?;
         serde_json::to_string(&snapshot).map_err(|err| err.to_string())
     }
 
-    /// Replace the index page within the session for lifecycle tests without a router.
+    /// Reopen a page for lifecycle tests without changing browser history.
     pub fn reopen_json(&mut self) -> Result<String, String> {
         let snapshot = self.0.reopen().map_err(|err| err.to_string())?;
         serde_json::to_string(&snapshot).map_err(|err| err.to_string())

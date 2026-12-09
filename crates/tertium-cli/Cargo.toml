@@ -8,5 +8,9 @@ name = "ttm"
 path = "src/main.rs"
 
 [dependencies]
+minijinja = { version = "2", default-features = false, features = ["serde"] }
+proc-macro2 = "1"
+quote = "1"
+serde = "1"
 serde_json.workspace = true
 tertium-compiler = { path = "../tertium-compiler" }

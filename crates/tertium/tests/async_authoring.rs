@@ -101,7 +101,8 @@ fn checks_seed_hook_async_payload_and_typed_storage() {
     assert_eq!(
         controller::__tertium_contract(),
         json!({
-            "access": "public", "model": {"status":"string"}, "seed": {"status":""},
+            "access": "public", "signIn": false, "accessHook": false,
+            "model": {"status":"string"}, "seed": {"status":""},
             "actions": {"reset":{}, "save":{"filter":"string"}, "restore":{}, "remove":{}},
         })
     );

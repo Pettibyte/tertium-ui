@@ -1,8 +1,8 @@
-/** Build and exercise the shared M3 sample outside the framework checkout. */
+/** Build the shared approval sample and check routes, page lifecycle, and storage in real browsers. */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,21 +13,20 @@ const cli = resolve(process.argv[2] ?? join(checkout, 'target/debug/ttm'));
 const scratch = await mkdtemp(join(tmpdir(), 'tertium-approval-list-'));
 const app = join(scratch, 'approval-list');
 const port = process.env.APPROVAL_TEST_PORT ?? '4374';
-const url = `http://127.0.0.1:${port}/`;
+const origin = `http://127.0.0.1:${port}`;
+const url = `${origin}/approvals`;
+const screenshotDir = process.env.APPROVAL_SCREENSHOTS && resolve(process.env.APPROVAL_SCREENSHOTS);
 const run = (cwd, ...args) => execFileSync(cli, args, { cwd, stdio: 'inherit' });
 
 const web = '.tertium/hosts/web';
 const vite = `${web}/node_modules/vite/bin/vite.js`;
 
-async function serve(test) {
-  const child = spawn(process.execPath, [
-    vite, 'preview', web, '--config', `${web}/vite.config.mjs`,
-    '--host', '127.0.0.1', '--port', port, '--strictPort',
-  ], { cwd: app, stdio: 'inherit', detached: true });
+async function serve(command, args, ready, test) {
+  const child = spawn(command, args, { cwd: app, stdio: 'inherit', detached: true });
   try {
     for (let n = 0; ; n++) {
-      if (child.exitCode !== null || n === 200) throw new Error(`Server did not start: ${url}`);
-      if (await fetch(url).then(r => r.ok, () => false)) break;
+      if (child.exitCode !== null || n === 200) throw new Error(`Server did not start: ${ready}`);
+      if (await fetch(ready).then(r => r.ok, () => false)) break;
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     await test();
@@ -197,7 +196,6 @@ function mountForTest(mount, container, session, ...args) {
     snapshot: () => JSON.parse(session.snapshot_json()),
     detach: mounted.detach,
     attach: mounted.attach,
-    reopen: mounted.reopenForTest,
     dropNextSave: () => { skipNextSave = true; },
     visibility: next => {
       visibility = next;
@@ -278,7 +276,10 @@ async function lifecycleAndRecovery(page) {
   await refresh.click();
   await expect(text(page, 'Loading approvals…')).toBeVisible();
   const abandoned = (await trace(page)).requests.at(-1);
-  await page.evaluate(() => window.__tertiumTest.reopen());
+  await useDrawer(page, 'Home');
+  await expect(text(page, 'Approvals demo')).toBeVisible();
+  await page.goBack();
+  await expect(text(page, 'Approve laptop purchase')).toBeVisible();
   const reopened = await snapshot(page);
   assert.equal(reopened.sessionId, initial.sessionId);
   assert.notEqual(reopened.pageInstanceId, initial.pageInstanceId);
@@ -302,12 +303,111 @@ async function lifecycleAndRecovery(page) {
   await expect(field).toHaveValue('');
 }
 
+const drawerButton = page => button(page, 'Open navigation');
+const drawer = page => page.getByRole('dialog', { name: 'Navigation' });
+
+async function useDrawer(page, label) {
+  await drawerButton(page).click();
+  await drawer(page).getByRole('link', { name: label, exact: true }).click();
+}
+
+async function capture(page, name) {
+  if (!screenshotDir || page.context().browser().browserType().name() !== 'chromium') return;
+  await mkdir(screenshotDir, { recursive: true });
+  await page.screenshot({ path: join(screenshotDir, `${name}.png`), fullPage: true });
+}
+
+async function signIn(page, code) {
+  await page.getByRole('textbox', { name: 'Demo code' }).fill(code);
+  await button(page, 'Continue').click();
+}
+
+async function routes(page) {
+  const laptop = `${origin}/approvals/laptop-42`;
+  const travel = `${origin}/approvals/travel-17`;
+  const signInUrl = `${origin}/sign-in`;
+
+  await page.goto(`${origin}/`);
+  await expect(text(page, 'Approvals demo')).toBeVisible();
+  await drawerButton(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(drawer(page)).toBeVisible();
+  await capture(page, '01-drawer');
+  await page.keyboard.press('Escape');
+  await expect(drawer(page)).not.toBeVisible();
+  await expect(drawerButton(page)).toBeFocused();
+  await useDrawer(page, 'Approvals');
+  await expect(page).toHaveURL(url);
+  await expect(text(page, 'Approve laptop purchase')).toBeVisible();
+  await expect(page.locator('[data-tertium-app]')).toBeFocused();
+  await capture(page, '02-approval-list');
+
+  await button(page, 'Approve laptop purchase').click();
+  await expect(page).toHaveURL(signInUrl);
+  await signIn(page, 'wrong');
+  await expect(text(page, 'That code did not match. Try demo.')).toBeVisible();
+  await expect(text(page, 'Approval detail')).toHaveCount(0);
+  await capture(page, '03-sign-in-retry');
+  await signIn(page, 'demo');
+  await expect(page).toHaveURL(laptop);
+  await expect(text(page, 'Request ID: laptop-42')).toBeVisible();
+  await capture(page, '04-approval-detail');
+
+  // Replacing sign-in must leave the list, not sign-in, behind the detail.
+  await page.goBack();
+  await expect(page).toHaveURL(url);
+  await expect(text(page, 'Approve travel request')).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(laptop);
+  await expect(text(page, 'Request ID: laptop-42')).toBeVisible();
+  // The injected anchor stands in for a same-origin link from rendered content.
+  await page.locator('[data-tertium-app]').evaluate((container, href) => {
+    const anchor = document.createElement('a');
+    anchor.href = href;
+    anchor.textContent = 'Open linked approval';
+    container.append(anchor);
+  }, travel);
+  await page.getByRole('link', { name: 'Open linked approval' }).click();
+  await expect(page).toHaveURL(travel);
+  await expect(text(page, 'Request ID: travel-17')).toBeVisible();
+
+  await useDrawer(page, 'Approvals');
+  await button(page, 'Use list as start page').click();
+  await expect(text(page, 'Approval list saved as the start page.')).toBeVisible();
+  await page.goto(`${origin}/`);
+  await expect(page).toHaveURL(url);
+  await expect(text(page, 'Approval list')).toBeVisible();
+
+  // An explicit link wins over the saved list. A full reload starts signed out.
+  await page.goto(travel);
+  await expect(page).toHaveURL(signInUrl);
+  await signIn(page, 'demo');
+  await expect(page).toHaveURL(travel);
+  await expect(text(page, 'Request ID: travel-17')).toBeVisible();
+  await page.reload();
+  await expect(page).toHaveURL(signInUrl);
+  await signIn(page, 'demo');
+  await expect(text(page, 'Request ID: travel-17')).toBeVisible();
+
+  await page.goto(`${origin}/not-a-route`);
+  await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  await page.goto(`${origin}/approvals/missing`);
+  await expect(page).toHaveURL(signInUrl);
+  await signIn(page, 'demo');
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible();
+  await expect(text(page, 'Approval detail')).toHaveCount(0);
+  await capture(page, '05-access-denied');
+}
+
 async function inBothBrowsers(label, test) {
-  await serve(async () => {
+  await serve(process.execPath, [
+    vite, 'preview', web, '--config', `${web}/vite.config.mjs`,
+    '--host', '127.0.0.1', '--port', port, '--strictPort',
+  ], url, async () => {
     for (const engine of [chromium, firefox]) {
       const browser = await engine.launch();
       try {
-        const page = await browser.newPage();
+        const page = await browser.newPage({ viewport: { width: 800, height: 560 } });
         page.setDefaultTimeout(6000);
         const errors = [];
         page.on('pageerror', error => errors.push(error));
@@ -319,17 +419,48 @@ async function inBothBrowsers(label, test) {
   });
 }
 
+async function routedPreview() {
+  const route = 'http://localhost:3000/sign-in';
+  await serve(cli, ['dev', 'web'], route, async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const screen = join(app, 'app/sign-in.t.json');
+      const wasm = join(app, web, 'pkg/app_bg.wasm');
+      const initialWasm = (await stat(wasm)).mtimeMs;
+      const source = await readFile(screen, 'utf8');
+      await page.goto(route);
+      await expect(text(page, 'Use the sample code: demo')).toBeVisible();
+      const edited = source.replace('Use the sample code: demo', 'Previewed sign-in hint');
+      await writeFile(screen, edited);
+      await expect(text(page, 'Previewed sign-in hint')).toBeVisible();
+      await writeFile(screen, edited.replace('/status', '/bad_binding'));
+      await expect(page.getByText(/sign-in\.t\.json.*\/bad_binding/)).toBeVisible();
+      await expect(text(page, 'Previewed sign-in hint')).toBeVisible();
+      await writeFile(screen, source);
+      await expect(text(page, 'Use the sample code: demo')).toBeVisible();
+      assert.equal((await stat(wasm)).mtimeMs, initialWasm);
+    } finally { await browser.close(); }
+  });
+}
+
+// Keep the starter Cargo paths for the scratch directory. Use the sample's real app sources.
 try {
   run(scratch, 'new', 'approval-list');
-  await cp(join(checkout, 'samples/approval-list/app'), join(app, 'app'), { recursive: true });
+  const sample = join(checkout, 'samples/approval-list');
+  for (const entry of ['app', 'src', 'tertium.json']) {
+    await cp(join(sample, entry), join(app, entry), { recursive: true });
+  }
   run(app, 'check');
   run(app, 'build', 'web');
   await inBothBrowsers('list and storage', async page => {
     await listStates(page);
     await storage(page);
   });
+  await inBothBrowsers('routing and access', routes);
   await instrumentBuild();
   await inBothBrowsers('lifecycle and recovery', lifecycleAndRecovery);
+  await routedPreview();
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }

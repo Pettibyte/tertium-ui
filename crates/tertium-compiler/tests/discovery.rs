@@ -58,6 +58,14 @@ fn builds_ordered_absolute_routes() {
         ]
     );
     assert_eq!(project.pages[4].params, ["accountId", "item"]);
+    assert_eq!(project.pages[0].destination, "Index");
+    assert_eq!(project.pages[2].destination, "AccountsNew");
+    assert_eq!(project.pages[3].destination, "AccountsDetail");
+    assert_eq!(project.pages[4].arguments[0].field, "account_id");
+    assert_eq!(
+        project.pages[4].arguments[0].ty,
+        "AccountsDetailDetailAccountId"
+    );
     assert!(
         project
             .pages
@@ -94,8 +102,38 @@ fn rejects_equivalent_routes_and_reports_both_files() {
 }
 
 #[test]
+fn rejects_colliding_rust_types_and_reports_both_sources() {
+    for (a, b, name) in [
+        ("(first)/my-page", "(second)/my_page", "MyPage"),
+        ("accounts/[id]", "accounts-detail-id", "AccountsDetailId"),
+        ("index", "index/index", "Index"),
+    ] {
+        let dir = app(WEB);
+        pair(dir.path(), a);
+        pair(dir.path(), b);
+        let error = discover(dir.path()).unwrap_err();
+        assert!(
+            error.contains(&format!("generated route name {name}")),
+            "{error}"
+        );
+        for stem in [a, b] {
+            assert!(error.contains(&format!("app/{stem}.t.json")), "{error}");
+        }
+    }
+}
+
+#[test]
 fn rejects_invalid_segments() {
-    for stem in ["[]", "[foo-bar]", "[id]/[id]", "(group", "name?", ".", ".."] {
+    for stem in [
+        "[]",
+        "[foo-bar]",
+        "[id]/[id]",
+        "[accountId]/[account_id]",
+        "(group",
+        "name?",
+        ".",
+        "..",
+    ] {
         let dir = app(WEB);
         pair(dir.path(), stem);
         assert!(discover(dir.path()).is_err(), "accepted {stem}");

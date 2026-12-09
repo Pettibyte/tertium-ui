@@ -74,18 +74,25 @@ pub fn page(args: TokenStream, input: TokenStream) -> TokenStream {
 struct PageArgs {
     access: Expr,
     model: Option<Type>,
+    route: Option<Type>,
+    sign_in: bool,
     rust_seed: bool,
 }
 
 impl Parse for PageArgs {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let (mut access, mut model, mut rust_seed) = (None, None, false);
+        let (mut access, mut model, mut route, mut sign_in) = (None, None, None, None);
+        let mut rust_seed = false;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
                 "access" if access.is_none() => access = Some(input.parse()?),
                 "model" if model.is_none() => model = Some(input.parse()?),
+                "route" if route.is_none() => route = Some(input.parse()?),
+                "sign_in" if sign_in.is_none() => {
+                    sign_in = Some(input.parse::<syn::LitBool>()?.value)
+                }
                 "seed" if !rust_seed => {
                     let source: Ident = input.parse()?;
                     if source != "rust" {
@@ -93,13 +100,13 @@ impl Parse for PageArgs {
                     }
                     rust_seed = true;
                 }
-                "access" | "model" | "seed" => {
+                "access" | "model" | "seed" | "route" | "sign_in" => {
                     return Err(Error::new(key.span(), "duplicate page argument"));
                 }
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "expected `access`, `model`, or `seed`",
+                        "expected `access`, `model`, `seed`, `route`, or `sign_in`",
                     ));
                 }
             }
@@ -119,6 +126,8 @@ impl Parse for PageArgs {
         Ok(Self {
             access,
             model,
+            route,
+            sign_in: sign_in.unwrap_or(false),
             rust_seed,
         })
     }
@@ -188,6 +197,8 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
     let PageArgs {
         access,
         model,
+        route,
+        sign_in,
         rust_seed,
     } = args;
     let model_descriptor = match &model {
@@ -220,6 +231,7 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
     let mut actions = Vec::new();
     let mut handlers = Vec::new();
     let mut load_hooks = Vec::new();
+    let mut access_hook = None;
     for item in &input.items {
         let ImplItem::Fn(method) = item else { continue };
         let params = action_params(method)?;
@@ -243,12 +255,27 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
             ));
         }
         let is_async = method.sig.asyncness.is_some();
+        if method_name.unraw() == "access" {
+            if is_async
+                || !cfg.is_empty()
+                || access_hook.is_some()
+                || params.len() != usize::from(route.is_some())
+            {
+                return Err(Error::new_spanned(
+                    &method.sig,
+                    "access must be an unconditional synchronous function taking the declared route type, if any",
+                ));
+            }
+            let arg = route.as_ref().map(|ty| quote!(<#ty as ::core::convert::TryFrom<&::tertium::Route>>::try_from(_route)?));
+            access_hook = Some(quote!(<#self_ty>::#method_name(#arg)));
+            continue;
+        }
         // A synchronous JSON-seeded declaration named `load` remains an action.
         let is_load = method_name.unraw() == "load" && (is_async || rust_seed);
-        if is_load && (!is_async || params.len() != 1) {
+        if is_load && (!is_async || !(params.len() == 1 || params.len() == 2 && route.is_some())) {
             return Err(Error::new_spanned(
                 &method.sig,
-                "load must be `async fn load(ctx: ActionContext<Model>)`",
+                "load must take an owned ActionContext and may also take the declared route type",
             ));
         }
         // The runtime supplies the context. Only the remaining arguments come from A2UI.
@@ -275,11 +302,29 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
         };
         // Skip action generation so a screen cannot dispatch the load hook.
         if is_load {
+            let (capture, arg) = if params.is_empty() {
+                (None, None)
+            } else {
+                let ty = route
+                    .as_ref()
+                    .expect("typed load requires a route declaration");
+                (
+                    Some(quote! {
+                        let args = <#ty as ::core::convert::TryFrom<&::tertium::Route>>::try_from(
+                            _route.ok_or(::tertium::SessionError::InvalidRoute)?
+                        )?;
+                    }),
+                    Some(quote!(, args.clone())),
+                )
+            };
             load_hooks.push(quote! {
                 #(#cfg)*
-                _session.register_load(|ctx| {
-                    ::std::boxed::Box::pin(<#self_ty>::#method_name(#context::__from_page(ctx)))
-                })?;
+                {
+                    #capture
+                    _session.register_load(move |ctx| {
+                        ::std::boxed::Box::pin(<#self_ty>::#method_name(#context::__from_page(ctx) #arg))
+                    })?;
+                }
             });
             continue;
         }
@@ -331,13 +376,35 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
             }
         });
     }
+    let has_access_hook = access_hook.is_some();
+    let access_hook = access_hook.unwrap_or_else(|| quote!(::tertium::AccessDecision::Allow));
     Ok(quote! {
         #input
 
+        pub(crate) const __TERTIUM_SIGN_IN: bool = #sign_in;
+        pub(crate) const __TERTIUM_ACCESS: ::tertium::PageAccess = #access;
+        const _: () = {
+            match __TERTIUM_ACCESS {
+                ::tertium::PageAccess::Authenticated => {
+                    assert!(!__TERTIUM_SIGN_IN, "a sign-in page must be public");
+                    assert!(#has_access_hook, "an authenticated page needs an access hook");
+                }
+                ::tertium::PageAccess::Public => {
+                    assert!(!#has_access_hook, "a public page cannot declare an access hook");
+                }
+            }
+        };
+
+        /// Check this destination without creating its page model.
+        pub(crate) fn __tertium_access(_route: &::tertium::Route)
+            -> ::core::result::Result<::tertium::AccessDecision, ::tertium::SessionError>
+        {
+            ::core::result::Result::Ok(#access_hook)
+        }
+
         /// Return the page contract for the Tertium compiler.
         pub(crate) fn __tertium_contract() -> ::tertium::Value {
-            let access: ::tertium::PageAccess = #access;
-            let access = match access {
+            let access = match __TERTIUM_ACCESS {
                 ::tertium::PageAccess::Public => "public",
                 ::tertium::PageAccess::Authenticated => "authenticated",
             };
@@ -346,7 +413,10 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
             let mut actions = ::tertium::Map::new();
             #(#actions)*
             #[allow(unused_mut)]
-            let mut contract = ::tertium::json!({ "access": access, "model": model, "actions": ::tertium::Value::Object(actions) });
+            let mut contract = ::tertium::json!({
+                "access": access, "signIn": __TERTIUM_SIGN_IN, "accessHook": #has_access_hook,
+                "model": model, "actions": ::tertium::Value::Object(actions)
+            });
             #seed_contract
             contract
         }
@@ -354,6 +424,26 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
         /// Configure the page seed and load hook before the initial view attaches.
         pub(crate) fn __tertium_configure(
             _session: &mut ::tertium::TertiumAppSession,
+        ) -> ::core::result::Result<(), ::tertium::SessionError> {
+            __tertium_configure_page(_session, ::core::option::Option::None)
+        }
+
+        /// Configure the page seed, load hook, and checked action sources for a destination.
+        pub(crate) fn __tertium_configure_route(
+            _session: &mut ::tertium::TertiumAppSession,
+            _sources: &[(&'static str, &'static str)],
+            _route: &::tertium::Route,
+        ) -> ::core::result::Result<(), ::tertium::SessionError> {
+            __tertium_configure_page(_session, ::core::option::Option::Some(_route))?;
+            for &(_action, _source) in _sources {
+                __tertium_register(_session, _action, _source)?;
+            }
+            ::core::result::Result::Ok(())
+        }
+
+        fn __tertium_configure_page(
+            _session: &mut ::tertium::TertiumAppSession,
+            _route: ::core::option::Option<&::tertium::Route>,
         ) -> ::core::result::Result<(), ::tertium::SessionError> {
             #seed_session
             #(#load_hooks)*

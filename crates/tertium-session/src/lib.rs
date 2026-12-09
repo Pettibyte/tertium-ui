@@ -11,9 +11,15 @@
 //! (Milestone 1) and the session boundary note in `docs/Multi-Language.md`.
 
 mod page;
+mod route;
+mod routing;
 
 pub use page::{
     Batch, Event, HostValue, Outcome, PageContext, RequestError, RequestKind, RequestTag, Snapshot,
+};
+pub use route::{Route, RouteTable};
+pub use routing::{
+    AccessDecision, NavigationMode, RoutePage, RouteRequest, RouteSpec, RouteState, StartupHook,
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +31,7 @@ use std::{collections::HashMap, error::Error, fmt};
 ///
 /// This is not the A2UI wire version. The wire version lives in the surface
 /// message below and changes on a different schedule.
-pub const APP_SESSION_VERSION: u32 = 2;
+pub const APP_SESSION_VERSION: u32 = 3;
 
 /// One action from the host, as its renderer reported it.
 ///
@@ -78,6 +84,10 @@ pub enum SessionError {
     WrongRequest,
     Capacity,
     InvalidSequence,
+    /// The destination or route configuration is invalid.
+    InvalidRoute,
+    /// This route request is not waiting for a commit.
+    WrongRouteRequest,
 }
 
 // One short sentence per variant: enough for a console, no stack detail.
@@ -97,6 +107,8 @@ impl fmt::Display for SessionError {
             Self::WrongRequest => "Result does not match a pending request",
             Self::Capacity => "Session capacity exceeded",
             Self::InvalidSequence => "Invalid recovery sequence",
+            Self::InvalidRoute => "Invalid route",
+            Self::WrongRouteRequest => "Route request is not pending",
         })
     }
 }
@@ -122,6 +134,7 @@ pub struct TertiumAppSession {
     surface_id: &'static str,
     handlers: Option<HashMap<&'static str, (&'static str, Handler)>>,
     page: page::Page,
+    routing: Option<routing::Routing>,
 }
 
 impl TertiumAppSession {
@@ -143,6 +156,7 @@ impl TertiumAppSession {
             surface_id,
             handlers: Some(HashMap::new()),
             page: page::Page::new()?,
+            routing: None,
         })
     }
 
@@ -229,6 +243,7 @@ impl TertiumAppSession {
         self.page.invalidate();
         self.page.actions.clear();
         self.page.load = None;
+        self.routing = None;
         self.handlers = None;
     }
 }

@@ -1,45 +1,25 @@
-//! Generates starter sources and the files that connect an app to its hosts.
+//! Copies app templates and generates the Rust and Web entry points.
 //!
-//! The compiler checks app contracts and screens. This module turns those inputs
-//! into Cargo and Vite projects. It does not implement routing or rendering.
+//! The compiler checks screens. Only checked screens enter the Web registry.
 use super::command;
+use minijinja::{Environment, context};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-use tertium_compiler::Project;
+use tertium_compiler::{Page, Project};
 
 // The installed development CLI still needs the checkout it was built from.
 const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const CONTROLLER: &str = r#"use tertium::{PageAccess, Updates, json};
 
-#[derive(tertium::PageModel)]
-struct Form {
-    reference: String,
-    status: String,
-}
-
-struct ValidationForm;
-
-#[tertium::page(access = PageAccess::Public, model = Form)]
-impl ValidationForm {
-    fn check_reference(reference: String) -> Updates {
-        let message = if reference.trim().chars().count() < 3 {
-            "Enter at least three characters."
-        } else {
-            "Code accepted."
-        };
-        vec![("/status".into(), json!(message))]
-    }
-}
-"#;
-
-/// Create a Web starter in a new directory without replacing an existing app.
+/// Create a Web starter without replacing an existing app.
 pub(super) fn starter(parent: &Path, name: &str) -> Result<(), String> {
-    if name.is_empty()
-        || !name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+    if !name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -49,127 +29,56 @@ pub(super) fn starter(parent: &Path, name: &str) -> Result<(), String> {
         );
     }
     let checkout = fs::canonicalize(CHECKOUT).map_err(|e| e.to_string())?;
-    let api = checkout.join("crates/tertium");
-    let bridge = checkout.join("hosts/web/bridge");
     let root = parent.join(name);
     fs::create_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    write(
+    render(
         &root.join("Cargo.toml"),
-        &format!(
-            r#"[package]
-name = "tertium-app"
-version = "0.1.0"
-edition = "2024"
-
-[workspace]
-
-[lib]
-crate-type = ["cdylib", "rlib"]
-
-[[bin]]
-name = "tertium-contract"
-path = ".tertium/contract.rs"
-
-[dependencies]
-tertium = {{ path = {api:?} }}
-serde_json = "1"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tertium-web-bridge = {{ path = {bridge:?} }}
-wasm-bindgen = "0.2"
-"#
-        ),
+        include_str!("../templates/starter/Cargo.toml.j2"),
+        context! {
+            api => js_literal(&checkout.join("crates/tertium"))?,
+            bridge => js_literal(&checkout.join("hosts/web/bridge"))?,
+        },
     )?;
-    write(&root.join(".gitignore"), "/.tertium/\n/dist/\n/target/\n")?;
+    for (path, source) in [
+        (
+            ".gitignore",
+            include_str!("../templates/starter/.gitignore"),
+        ),
+        (
+            "src/lib.rs",
+            include_str!("../templates/starter/src/lib.rs"),
+        ),
+        (
+            "app/index.t.rs",
+            include_str!("../templates/starter/app/index.t.rs"),
+        ),
+        (
+            "app/index.t.json",
+            include_str!("../templates/starter/app/index.t.json"),
+        ),
+    ] {
+        write(&root.join(path), source)?;
+    }
     write(
         &root.join("tertium.json"),
         &(json!({"name":name,"targets":["web"]}).to_string() + "\n"),
-    )?;
-    write(
-        &root.join("src/lib.rs"),
-        "//! App library. The Tertium CLI generates page registration.\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/.tertium/pages.rs\"));\n",
-    )?;
-    write(&root.join("app/index.t.rs"), CONTROLLER)?;
-    write(
-        &root.join("app/index.t.json"),
-        include_str!("../../../samples/validation-form/app/index.t.json"),
     )?;
     println!("Created {name}/");
     Ok(())
 }
 
-/// Generate route and registration files, then extract the app's Rust contracts.
-///
-/// The result follows `project.pages` order so the caller can pair each contract
-/// with its screen. Extraction runs on the build machine, without WASM or Node.
+/// Extract Rust contracts in discovery order, without WASM or Node.
 pub(super) fn contracts(root: &Path, project: &Project) -> Result<Vec<Value>, String> {
     let generated = root.join(".tertium");
-    let mut rust = String::new();
-    let mut routes = String::new();
-    let mut metadata = String::new();
-    let mut route_records = Vec::new();
-    let mut web = String::new();
-    for (index, page) in project.pages.iter().enumerate() {
-        rust += &format!("#[path = {:?}]\nmod page_{index};\n", page.controller);
-        metadata += &format!("page_{index}::__tertium_contract(),\n");
-        let params: Vec<_> = page
-            .params
-            .iter()
-            .map(|p| format!("r#{p}: String"))
-            .collect();
-        let values: Vec<_> = page
-            .params
-            .iter()
-            .map(|p| format!("({p:?}, r#{p})"))
-            .collect();
-        routes += &format!(
-            "pub fn route_{index}({}) -> super::Route {{ super::Route {{ pattern: {:?}, params: vec![{}] }} }}\n",
-            params.join(", "),
-            page.route,
-            values.join(", ")
-        );
-        route_records.push(json!({"pattern":page.route,"params":page.params,"constructor":format!("route_{index}")}));
-        // All pages contribute metadata, but only the index page opens in this host.
-        if page.route != "/" {
-            continue;
-        }
-        let surface: Value = match fs::read(&page.screen)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        {
-            Some(value) => value,
-            None => continue, // The source check reports malformed JSON before a Web build.
-        };
-        let mut registrations = String::new();
-        for (action, source) in wiring(&surface) {
-            registrations += &format!(
-                "page_{index}::__tertium_register(&mut session, {action:?}, {source:?}).map_err(|e| e.to_string())?;\n"
-            );
-        }
-        let id = surface["createSurface"]["surfaceId"]
-            .as_str()
-            .unwrap_or_default();
-        web = format!(
-            r#"
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {{
-    let mut session = tertium::TertiumAppSession::open(version, {id:?}, include_str!({screen:?})).map_err(|e| e.to_string())?;
-    page_{index}::__tertium_configure(&mut session).map_err(|e| e.to_string())?;
-    {registrations}
-    Ok(session.into())
-}}
-"#,
-            screen = page.screen
-        );
-    }
-    rust += &format!(
-        "#[doc(hidden)]\npub fn __tertium_contracts() -> Vec<serde_json::Value> {{ vec![{metadata}] }}\n{web}\n"
-    );
-    rust += &format!(
-        "/// A checked route destination. The runtime router is not part of this build.\npub struct Route {{ pub pattern: &'static str, pub params: Vec<(&'static str, String)> }}\n/// Generated typed constructors.\npub mod routes {{ {routes} }}\n"
-    );
-    write(&generated.join("pages.rs"), &rust)?;
+    app_rust(&generated, project, None)?;
+    let route_records: Vec<_> = project.pages.iter().map(|page| {
+        json!({
+            "pattern": page.route,
+            "params": page.params,
+            "destination": page.destination,
+            "arguments": page.arguments.iter().map(|arg| json!({"field":arg.field,"type":arg.ty})).collect::<Vec<_>>(),
+        })
+    }).collect();
     write(
         &generated.join("routes.json"),
         &serde_json::to_string_pretty(&route_records).map_err(|e| e.to_string())?,
@@ -177,7 +86,10 @@ pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSe
     // Reserve stdout for the contract JSON consumed by the CLI.
     write(
         &generated.join("contract.rs"),
-        "fn main() { println!(\"{}\", serde_json::json!(tertium_app::__tertium_contracts())); }\n",
+        &quote! {
+            fn main() { println!("{}", serde_json::json!(tertium_app::__tertium_contracts())); }
+        }
+        .to_string(),
     )?;
     let output = Command::new("cargo")
         .args(["run", "--quiet", "--bin", "tertium-contract"])
@@ -195,9 +107,174 @@ pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSe
     Ok(contracts)
 }
 
-/// Return action names and source component IDs in an order independent of the screen layout.
-/// Preview uses this signature to check whether an edit can reuse the compiled handlers.
-pub(super) fn wiring(surface: &Value) -> Vec<(String, String)> {
+fn app_rust(generated: &Path, project: &Project, checked: Option<&[Value]>) -> Result<(), String> {
+    let modules = project
+        .pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let module = format_ident!("page_{index}");
+            let controller = page
+                .controller
+                .to_str()
+                .ok_or("The controller path must be UTF-8")?;
+            Ok((
+                module.clone(),
+                quote! { #[path = #controller] mod #module; },
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let (module_names, modules): (Vec<_>, Vec<_>) = modules.into_iter().unzip();
+    let destinations = project.pages.iter().map(destination);
+    let patterns = project.pages.iter().map(|page| &page.route);
+    let startup = project.startup.then(|| quote! {
+        fn __tertium_startup(storage: tertium::Storage) -> impl ::core::future::Future<Output = Option<tertium::Route>> {
+            crate::startup(storage)
+        }
+    });
+    let web = checked.map(|screens| web_registry(project, &module_names, screens));
+    write(
+        &generated.join("pages.rs"),
+        &quote! {
+            #(#modules)*
+            #[doc(hidden)]
+            pub fn __tertium_contracts() -> Vec<serde_json::Value> {
+                vec![#(#module_names::__tertium_contract()),*]
+            }
+            /// Typed destinations generated from the app's URL patterns.
+            pub mod routes {
+                /// Match a local URL path against the app's route patterns.
+                pub static TABLE: tertium::RouteTable = tertium::RouteTable::new(&[#(#patterns),*]);
+                #(#destinations)*
+            }
+            #startup
+            #web
+        }
+        .to_string(),
+    )
+}
+
+fn destination(page: &Page) -> TokenStream {
+    let name = format_ident!("{}", page.destination);
+    let pattern = &page.route;
+    let fields: Vec<_> = page
+        .arguments
+        .iter()
+        .map(|arg| format_ident!("r#{}", arg.field))
+        .collect();
+    let types: Vec<_> = page
+        .arguments
+        .iter()
+        .map(|arg| format_ident!("{}", arg.ty))
+        .collect();
+    let count = fields.len();
+    let indices = 0..count;
+    let decl = if fields.is_empty() {
+        quote! { ; }
+    } else {
+        quote! { { #(pub #fields: #types),* } }
+    };
+    let decoded = if fields.is_empty() {
+        quote! { Self }
+    } else {
+        quote! { Self { #(#fields: #types::try_from(route.segments()[#indices].as_str())?),* } }
+    };
+    quote! {
+        #(
+            /// One decoded segment of a destination path.
+            #[derive(Clone, Debug, Eq, PartialEq, Hash)]
+            pub struct #types(String);
+
+            impl #types {
+                /// Read the decoded segment without allocating.
+                pub fn as_str(&self) -> &str { &self.0 }
+            }
+            impl TryFrom<String> for #types {
+                type Error = tertium::SessionError;
+                fn try_from(value: String) -> Result<Self, Self::Error> {
+                    tertium::Route::valid_segment(&value).then_some(Self(value))
+                        .ok_or(tertium::SessionError::InvalidRoute)
+                }
+            }
+            impl TryFrom<&str> for #types {
+                type Error = tertium::SessionError;
+                fn try_from(value: &str) -> Result<Self, Self::Error> { Self::try_from(value.to_owned()) }
+            }
+            impl ::core::fmt::Display for #types {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    f.write_str(self.as_str())
+                }
+            }
+        )*
+        #[doc = concat!("Destination for `", #pattern, "`.")]
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        pub struct #name #decl
+        impl From<#name> for tertium::Route {
+            fn from(_destination: #name) -> Self {
+                tertium::Route::new(#pattern, [#(_destination.#fields.0),*])
+            }
+        }
+        impl TryFrom<&tertium::Route> for #name {
+            type Error = tertium::SessionError;
+            fn try_from(route: &tertium::Route) -> Result<Self, Self::Error> {
+                if route.pattern() != #pattern || route.segments().len() != #count {
+                    return Err(tertium::SessionError::InvalidRoute);
+                }
+                Ok(#decoded)
+            }
+        }
+    }
+}
+
+fn web_registry(
+    project: &Project,
+    modules: &[proc_macro2::Ident],
+    screens: &[Value],
+) -> TokenStream {
+    let specs = project.pages.iter().zip(modules).zip(screens).map(|((page, module), screen)| {
+        let pattern = &page.route;
+        let surface_json = screen.to_string();
+        let surface_id = surface_id(screen);
+        let sources = wiring(screen).into_iter().map(|(action, source)| quote! { (#action, #source) });
+        quote! {
+            tertium::RouteSpec {
+                pattern: #pattern,
+                sign_in: #module::__TERTIUM_SIGN_IN,
+                access: #module::__tertium_access,
+                surface_id: #surface_id,
+                surface_json: #surface_json,
+                configure: |session, route| #module::__tertium_configure_route(session, &[#(#sources),*], route),
+            }
+        }
+    });
+    let saved = if project.startup {
+        quote! { Some(|ctx| Box::pin(__tertium_startup(tertium::Storage::__from_page(ctx)))) }
+    } else {
+        quote! { None }
+    };
+    quote! {
+        #[cfg(target_arch = "wasm32")]
+        #[wasm_bindgen::prelude::wasm_bindgen]
+        pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {
+            static ROUTES: &[tertium::RouteSpec] = &[#(#specs),*];
+            tertium::TertiumAppSession::open_routed(version, ROUTES, #saved)
+                .map(Into::into).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Identify the compiled wiring a screen edit must preserve.
+pub(super) fn wire_signature(surface: &Value) -> (&str, Vec<(String, String)>) {
+    (surface_id(surface), wiring(surface))
+}
+
+fn surface_id(surface: &Value) -> &str {
+    surface["createSurface"]["surfaceId"]
+        .as_str()
+        .unwrap_or_default()
+}
+
+fn wiring(surface: &Value) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     if let Some(components) = surface["createSurface"]["components"].as_array() {
         for component in components {
@@ -213,23 +290,23 @@ pub(super) fn wiring(surface: &Value) -> Vec<(String, String)> {
     entries
 }
 
-/// Generate a Web project under `.tertium/` and prepare its WASM and npm dependencies.
-/// Only a development project reads a startup screen outside WASM.
+/// Generate a Vite project and prepare WASM and npm dependencies.
 pub(super) fn web(
     root: &Path,
-    app_name: &str,
-    screen: &Value,
+    project: &Project,
+    screens: &[Value],
     dev: bool,
 ) -> Result<PathBuf, String> {
     let generated = root.join(".tertium");
     let web = generated.join("hosts/web");
     let checkout = Path::new(CHECKOUT);
-    // Preserve the checkout layout so copied host imports can still find the catalog.
+    // Keep the checkout layout so host imports can still find the catalog.
     for path in [
         "hosts/web/package.json",
         "hosts/web/package-lock.json",
         "hosts/web/src/react/host.tsx",
         "hosts/web/src/react/visibility.tsx",
+        "hosts/web/src/react/shell.ts",
         "hosts/web/src/requests.ts",
         "catalogs/tertium/v1/catalog.json",
     ] {
@@ -241,44 +318,35 @@ pub(super) fn web(
     }
     write(
         &web.join("index.html"),
-        "<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Tertium app</title><body><output id=\"diagnostic\" role=\"status\"></output><main id=\"app\"></main><script type=\"module\" src=\"/app.ts\"></script></body></html>\n",
+        include_str!("../templates/web/index.html"),
     )?;
-    let out = serde_json::to_string(&root.join("dist/web")).map_err(|e| e.to_string())?;
-    write(
+    render(
         &web.join("vite.config.mjs"),
-        &format!(
-            "import {{defineConfig}} from 'vite';\nexport default defineConfig({{esbuild:{{jsx:'automatic'}},server:{{host:'0.0.0.0',port:3000,strictPort:true}},build:{{outDir:{out},emptyOutDir:true}}}});\n"
-        ),
+        include_str!("../templates/web/vite.config.mjs.j2"),
+        context! { out => js_literal(&root.join("dist/web"))? },
     )?;
-    let startup = if dev {
-        "import screen from './screen.json?raw';\nimport diagnostic from './diagnostic.json';\ndocument.querySelector('#diagnostic').textContent = diagnostic.message;\n"
-    } else {
-        "const screen = undefined;\n"
-    };
     if dev {
-        preview_files(&web, Some(screen), "")?;
+        preview_files(&web, &preview_screens(project, screens), "")?;
     }
-    // The app name scopes keys on a shared origin independently of the live session.
-    let namespace = serde_json::to_string(app_name).map_err(|error| error.to_string())?;
-    write(
+    // The app name scopes storage keys on a shared origin.
+    render(
         &web.join("app.ts"),
-        &format!(
-            r#"import init, {{open_web_app_session}} from './pkg/app.js';
-import {{APP_SESSION_VERSION, mountApp}} from './src/react/host.tsx';
-{startup}
-await init();
-const close = mountApp(document.querySelector('#app'), open_web_app_session(APP_SESSION_VERSION), screen, {namespace});
-window.addEventListener('pagehide', (event) => {{ if (!event.persisted) close(); }});
-"#
-        ),
+        include_str!("../templates/web/app.ts.j2"),
+        context! { dev, namespace => js_literal(&project.name)?, drawer => js_literal(&project.drawer)? },
     )?;
-    wasm(root, &web)?;
+    wasm(root, &web, project, screens)?;
     command(&web, "npm", &["ci", "--no-audit", "--no-fund"])?;
     Ok(web)
 }
 
-/// Compile the app and its generated session entry point into the Web project's `pkg/`.
-pub(super) fn wasm(root: &Path, web: &Path) -> Result<(), String> {
+/// Compile bundled screens and their routed registry into the Web project's `pkg/`.
+pub(super) fn wasm(
+    root: &Path,
+    web: &Path,
+    project: &Project,
+    screens: &[Value],
+) -> Result<(), String> {
+    app_rust(&root.join(".tertium"), project, Some(screens))?;
     let out = web.join("pkg");
     let out = out.to_str().ok_or("The build path must be UTF-8")?;
     command(
@@ -298,20 +366,40 @@ pub(super) fn wasm(root: &Path, web: &Path) -> Result<(), String> {
     )
 }
 
-/// Publish a preview diagnostic and optionally replace the last checked screen.
-/// Pass `None` after a failed check to keep the last valid screen available.
+/// Pair each checked screen JSON with the pattern used to open that page.
+pub(super) fn preview_screens(project: &Project, screens: &[Value]) -> BTreeMap<String, String> {
+    project
+        .pages
+        .iter()
+        .zip(screens)
+        .map(|(page, screen)| (page.route.clone(), screen.to_string()))
+        .collect()
+}
+
+/// Publish the checked screen set and diagnostic together, in a single Vite update.
 pub(super) fn preview_files(
     web: &Path,
-    screen: Option<&Value>,
-    diagnostic: &str,
+    screens: &BTreeMap<String, String>,
+    message: &str,
 ) -> Result<(), String> {
-    if let Some(screen) = screen {
-        write(&web.join("screen.json"), &screen.to_string())?;
-    }
     write(
-        &web.join("diagnostic.json"),
-        &json!({"message":diagnostic}).to_string(),
+        &web.join("preview.json"),
+        &json!({"screens":screens,"message":message}).to_string(),
     )
+}
+
+fn js_literal(value: &impl serde::Serialize) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| e.to_string())
+}
+
+fn render(path: &Path, source: &str, context: minijinja::Value) -> Result<(), String> {
+    let mut env = Environment::new();
+    env.set_keep_trailing_newline(true);
+    let output = env
+        .template_from_str(source)
+        .and_then(|template| template.render(context))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    write(path, &output)
 }
 
 fn write(path: &Path, content: &str) -> Result<(), String> {
@@ -320,7 +408,7 @@ fn write(path: &Path, content: &str) -> Result<(), String> {
     }
     let parent = path.parent().ok_or("Missing output directory")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    // Vite watches the published file. Do not expose a partial write to the watcher.
+    // Do not expose a partial write to Vite's watcher.
     let tmp = path.with_extension(format!("tertium-{}.tmp", std::process::id()));
     fs::write(&tmp, content)
         .and_then(|()| fs::rename(&tmp, path))

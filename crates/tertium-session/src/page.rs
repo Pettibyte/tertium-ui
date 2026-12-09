@@ -4,7 +4,10 @@
 //! The host starts the work and dispatches its result as another event. The
 //! runtime does not call the host or schedule its own polls between events.
 
-use crate::{Action, ModelPatch, SessionError, TertiumAppSession};
+use crate::{
+    Action, ModelPatch, NavigationMode, Route, RoutePage, RouteRequest, RouteState, SessionError,
+    TertiumAppSession, routing::Intent,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -53,6 +56,19 @@ pub enum Event {
         request_id: u32,
         request_kind: RequestTag,
         outcome: Outcome,
+    },
+    /// Start a routed session. A missing path lets the app read a saved route.
+    Startup {
+        path: Option<String>,
+    },
+    /// Request a local path from a link, drawer, or history traversal.
+    Navigate {
+        path: String,
+        mode: NavigationMode,
+    },
+    /// Confirm that the host applied the resolved history change.
+    RouteCommit {
+        request_id: u32,
     },
     Tick,
 }
@@ -173,6 +189,12 @@ pub struct Batch {
     pub sequence: u32,
     pub updates: Vec<PagePatch>,
     pub requests: Vec<Request>,
+    /// A resolved history change to report back exactly once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_request: Option<RouteRequest>,
+    /// A committed page or shell state to display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_page: Option<RoutePage>,
 }
 
 /// A patch belongs to a page instance, not just a reusable surface ID.
@@ -209,6 +231,23 @@ impl PageContext {
         let mut mailbox = self.0.borrow_mut();
         if mailbox.live {
             mailbox.updates.extend(updates);
+        }
+    }
+
+    /// Request typed navigation from this page instance.
+    pub fn navigate(&self, route: Route, mode: NavigationMode) {
+        self.queue_intent(Intent::Navigate(route, mode));
+    }
+
+    /// Request the pending route, or the fallback when no route is pending.
+    pub fn resume_after_sign_in(&self, fallback: Route) {
+        self.queue_intent(Intent::Resume(fallback));
+    }
+
+    fn queue_intent(&self, intent: Intent) {
+        let mut mailbox = self.0.borrow_mut();
+        if mailbox.live && mailbox.id != 0 {
+            mailbox.intent = Some(intent);
         }
     }
 
@@ -275,6 +314,7 @@ struct Mailbox {
     next_request: u32,
     model: Value,
     updates: Patches,
+    intent: Option<Intent>,
     requests: Vec<Request>,
     pending: BTreeMap<u32, Pending>,
 }
@@ -329,6 +369,28 @@ impl Page {
         })))
     }
 
+    pub(super) fn bootstrap(&mut self) {
+        // ID zero belongs to startup requests, never a page the host can attach.
+        self.context = Self::context(0, 0);
+    }
+
+    pub(super) fn start_bootstrap<F: Future<Output = ()> + 'static>(
+        &mut self,
+        start: impl FnOnce(PageContext) -> F,
+    ) {
+        self.tasks.push(Box::pin(start(self.context.clone())));
+    }
+
+    pub(super) fn replace(&mut self) -> Result<(), SessionError> {
+        let id = self.id().checked_add(1).ok_or(SessionError::Capacity)?;
+        let next_request = self.context.0.borrow().next_request;
+        self.invalidate();
+        self.context = Self::context(id, next_request);
+        self.seed = None;
+        self.attached = false;
+        Ok(())
+    }
+
     fn id(&self) -> u32 {
         self.context.0.borrow().id
     }
@@ -340,6 +402,7 @@ impl Page {
             mailbox.live = false;
             mailbox.requests.clear();
             mailbox.updates.clear();
+            mailbox.intent = None;
             for (_, request) in std::mem::take(&mut mailbox.pending) {
                 request.completion.set(Some(Err(RequestError::Cancelled)));
             }
@@ -455,6 +518,13 @@ impl TertiumAppSession {
 
     /// Read the latest page state without dispatching or advancing a sequence.
     pub fn snapshot(&self) -> Result<Snapshot, SessionError> {
+        if self
+            .routing
+            .as_ref()
+            .is_some_and(|routing| !routing.has_page())
+        {
+            return Err(SessionError::WrongPage);
+        }
         Ok(Snapshot {
             surface_json: self.surface_json()?,
             session_id: self.page.session,
@@ -467,10 +537,19 @@ impl TertiumAppSession {
 
     /// Skip undelivered batches and interrupt their pending requests. Poll on the next event.
     pub fn recover(&mut self, watermark: u32) -> Result<Snapshot, SessionError> {
-        let snapshot = self.snapshot()?;
-        if watermark > snapshot.sequence || watermark < self.page.recovered_through {
+        if watermark > self.page.sequence || watermark < self.page.recovered_through {
             return Err(SessionError::InvalidSequence);
         }
+        // Recovery only replays state. It cannot apply or undo a history change.
+        if self
+            .routing
+            .as_ref()
+            .is_some_and(|routing| routing.last_transition > watermark)
+        {
+            self.close();
+            return Err(SessionError::InvalidSequence);
+        }
+        let snapshot = self.snapshot()?;
         self.page.recovered_through = snapshot.sequence;
         self.page
             .context
@@ -488,9 +567,9 @@ impl TertiumAppSession {
         Ok(snapshot)
     }
 
-    /// Replace the index page without ending its session. This is not navigation.
+    /// Replace the current page without ending its session. This is not navigation.
     pub fn reopen(&mut self) -> Result<Snapshot, SessionError> {
-        self.surface_json()?;
+        self.snapshot()?;
         let id = self
             .page
             .id()
@@ -515,9 +594,29 @@ impl TertiumAppSession {
             .checked_add(1)
             .ok_or(SessionError::Capacity)?;
         let page_id = self.page.id();
+        let mut route_request = None;
+        let mut route_page = None;
         match event {
+            Event::Startup { path } => route_request = self.startup(path)?,
+            Event::Navigate { path, mode } => {
+                let (request, cancel_saved) = self
+                    .routing
+                    .as_mut()
+                    .ok_or(SessionError::InvalidRoute)?
+                    .navigate(&path, mode)?;
+                route_request = request;
+                if cancel_saved {
+                    self.page.invalidate();
+                }
+            }
+            Event::RouteCommit { request_id } => route_page = Some(self.commit(request_id)?),
             Event::Attached { page_instance_id } => {
-                if page_instance_id != page_id {
+                if page_instance_id != page_id
+                    || self
+                        .routing
+                        .as_ref()
+                        .is_some_and(|routing| !routing.has_page())
+                {
                     return Err(SessionError::WrongPage);
                 }
                 if !self.page.attached {
@@ -587,6 +686,18 @@ impl TertiumAppSession {
         self.page
             .tasks
             .retain_mut(|future| future.as_mut().poll(&mut cx).is_pending());
+        let intent = self.page.context.0.borrow_mut().intent.take();
+        if let Some(routing) = &mut self.routing {
+            if route_request.is_none() && route_page.is_none() {
+                route_request = match intent {
+                    Some(intent) => routing.intent(intent)?,
+                    None => routing.finish_saved()?,
+                };
+            }
+            if route_request.is_some() || route_page.is_some() {
+                routing.last_transition = sequence;
+            }
+        }
         let mut mailbox = self.page.context.0.borrow_mut();
         let updates = std::mem::take(&mut mailbox.updates);
         if !updates.is_empty() {
@@ -610,6 +721,12 @@ impl TertiumAppSession {
                 .sequence = sequence;
         }
         self.page.sequence = sequence;
+        drop(mailbox);
+        if let Some(route) = &mut route_page
+            && route.state == RouteState::Page
+        {
+            route.page = Some(self.snapshot()?);
+        }
         let updates = updates
             .into_iter()
             .map(|(path, value)| PagePatch {
@@ -626,6 +743,8 @@ impl TertiumAppSession {
             sequence,
             updates,
             requests,
+            route_request,
+            route_page,
         })
     }
 }

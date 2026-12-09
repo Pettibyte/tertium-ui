@@ -5,15 +5,23 @@ import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { startRequest, type HostRequest, type Outcome } from '../requests.ts';
+import { mountShell, type HistoryMode, type ShellOptions } from './shell.ts';
 import { tertiumCatalog } from './visibility.tsx';
 
 /** Version the Web adapter requests when it opens an app session. */
-export const APP_SESSION_VERSION = 2;
+export const APP_SESSION_VERSION = 3;
 const A2UI_VERSION = '1.0';
 const MAX_QUEUED_EVENTS = 256;
 
 type ModelPatch = { pageInstanceId: number; surfaceId: string; path: string; value: unknown };
-type Batch = { sessionId: number; sequence: number; updates: ModelPatch[]; requests: HostRequest[] };
+type Batch = {
+  sessionId: number;
+  sequence: number;
+  updates: ModelPatch[];
+  requests: HostRequest[];
+  routeRequest?: { requestId: number; path: string; mode: HistoryMode };
+  routePage?: { path: string; pattern?: string; state: 'page' | 'notFound' | 'forbidden'; page?: Snapshot };
+};
 type Snapshot = {
   sessionId: number;
   sequence: number;
@@ -27,7 +35,10 @@ type Event =
   | { kind: 'attached'; pageInstanceId: number }
   | { kind: 'lifecycle'; foreground: boolean }
   | { kind: 'result'; sessionId: number; pageInstanceId: number; requestId: number; requestKind: HostRequest['kind']; outcome: Outcome }
-  | { kind: 'tick' };
+  | { kind: 'tick' }
+  | { kind: 'startup'; path: string | null }
+  | { kind: 'navigate'; path: string; mode: HistoryMode }
+  | { kind: 'routeCommit'; requestId: number };
 
 /** JSON interface exposed by the Web session binding. The host owns close and free. */
 export type AppSession = {
@@ -46,13 +57,14 @@ export type MountedApp = (() => void) & {
   attach(): void;
   /** Unmount the view, keeping the session, model and pending requests. */
   detach(): void;
-  /** Queue a fresh instance of the startup page. Requires a test-enabled session. */
+  /** Open a local URL in this session. Pass `replace` to reuse the current history entry. */
+  navigate(url: string, replace?: boolean): void;
+  /** Queue a fresh page instance. Requires a test-enabled session. */
   reopenForTest(): void;
 };
 
-function readSnapshot(json: string): Snapshot {
-  const snapshot: Snapshot = JSON.parse(json);
-  if (![snapshot.sessionId, snapshot.sequence, snapshot.pageInstanceId].every(isCounter) || !isObject(snapshot.model)) {
+function checkedSnapshot(snapshot: Snapshot | undefined): Snapshot {
+  if (!snapshot || ![snapshot.sessionId, snapshot.sequence, snapshot.pageInstanceId].every(isCounter) || !isObject(snapshot.model)) {
     throw new Error('Invalid Tertium session snapshot');
   }
   return snapshot;
@@ -70,8 +82,14 @@ function childPath(path: string, key: string): string {
   return `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 }
 
-/** Mount a session. The checked screen override is for preview; namespace enables storage. */
-export function mountApp(container: HTMLElement, session: AppSession, previewScreen?: string, namespace?: string): MountedApp {
+/** Mount a session. Preview uses checked screens; namespace enables storage. Pass shell options for a routed session. */
+export function mountApp(
+  container: HTMLElement,
+  session: AppSession,
+  previewScreen?: string | Readonly<Record<string, string>>,
+  namespace?: string,
+  shellOptions?: ShellOptions,
+): MountedApp {
   const document = container.ownerDocument;
   type Processor = MessageProcessor<ReactCatalogComponent>;
   let processor: Processor | undefined;
@@ -79,9 +97,13 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
   // The last host-written model has no local edits. Compare against it during recovery only.
   let baseline: DataModel;
   let root: Root | undefined;
-  let sessionId: number;
-  let pageInstanceId: number;
-  let watermark: number;
+  let shell: ReturnType<typeof mountShell> | undefined;
+  let sessionId: number | undefined;
+  // Rust tags pre-page startup requests with zero.
+  let pageInstanceId: number | undefined = 0;
+  let watermark = 0;
+  let routePattern: string | undefined;
+  let viewAttached = true;
   let foreground: boolean | undefined;
   let closed = false;
   let draining = false;
@@ -137,7 +159,11 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
       const { name, surfaceId, sourceComponentId, context } = action;
       enqueue({ kind: 'action', pageInstanceId: page, name, surfaceId, sourceComponentId, context });
     });
-    apply(JSON.parse(previewScreen ?? snapshot.surfaceJson));
+    const override = typeof previewScreen === 'string'
+      ? previewScreen
+      : routePattern && previewScreen && Object.hasOwn(previewScreen, routePattern)
+        ? previewScreen[routePattern] : undefined;
+    apply(JSON.parse(override ?? snapshot.surfaceJson));
     const [opened] = processor.getSurfaces().values();
     if (!opened) throw new Error('The Tertium app session did not open a surface');
     surface = opened;
@@ -146,7 +172,7 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
     if (snapshot.rustSeeded) applySnapshotModel(snapshot, false);
   }
 
-  function handOff(request: HostRequest) {
+  function handOff(request: HostRequest, sessionId: number) {
     const id = request.requestId;
     // Entry identity also guards against a late callback for a reused request ID.
     const entry = { cancel: () => {} };
@@ -167,42 +193,87 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
   function dispatch(event: Event) {
     if ('pageInstanceId' in event && event.pageInstanceId !== pageInstanceId) return;
     const batch: Batch = JSON.parse(session.dispatch_event_json(JSON.stringify(event)));
+    // Legacy sessions provide their ID in the initial snapshot. Routed sessions can
+    // start without a snapshot; trust the first ordered startup batch if unset.
+    if (sessionId === undefined && event.kind === 'startup' && isCounter(batch.sessionId)) sessionId = batch.sessionId;
+    if (event.kind === 'routeCommit' && (batch.sessionId !== sessionId || batch.sequence !== watermark + 1 || !batch.routePage)) {
+      throw new Error('Tertium did not acknowledge the route commit');
+    }
     if (batch.sessionId !== sessionId) return;
     if (!isCounter(batch.sequence)) throw new Error('Invalid Tertium batch sequence');
     if (batch.sequence <= watermark) return;
     if (batch.sequence !== watermark + 1) {
-      const snapshot = readSnapshot(session.recover_json(watermark));
+      if (!processor || batch.routeRequest || batch.routePage) throw new Error('Tertium route sequence gap');
+      // Rust also refuses recovery if a skipped batch contained a route change.
+      const snapshot = checkedSnapshot(JSON.parse(session.recover_json(watermark)));
       if (snapshot.sessionId !== sessionId || snapshot.pageInstanceId !== pageInstanceId || snapshot.sequence < batch.sequence) {
         throw new Error('Invalid Tertium recovery snapshot');
       }
       applySnapshotModel(snapshot, true);
       watermark = snapshot.sequence;
       // The runtime interrupts skipped requests. Poll their futures before dispatch resumes.
-      queue.unshift({ kind: 'tick' });
+      enqueue({ kind: 'tick' }, true);
       return;
     }
 
+    if (batch.routePage) {
+      if (event.kind !== 'routeCommit' || !shell || batch.routeRequest) throw new Error('Unexpected Tertium route commit');
+      enterRoute(shell, batch.routePage, batch.sequence);
+    }
     batchWrite(() => {
       for (const update of batch.updates) {
         if (update.pageInstanceId !== pageInstanceId) continue;
-        if (update.surfaceId !== surface.id) throw new Error('Unknown Tertium surface');
+        if (!processor || update.surfaceId !== surface.id) throw new Error('Unknown Tertium surface');
         write(update.path, update.value);
       }
     });
+    if (closed) return;
     for (const request of batch.requests) {
-      if (request.pageInstanceId === pageInstanceId) handOff(request);
+      if (request.pageInstanceId === pageInstanceId) handOff(request, batch.sessionId);
     }
     // Adapter starts above can queue results, but no result can dispatch before this commit.
-    if (!closed) watermark = batch.sequence;
+    watermark = batch.sequence;
+    if (batch.routeRequest) {
+      if (!shell || !isCounter(batch.routeRequest.requestId)) throw new Error('Invalid Tertium route request');
+      const { requestId, path, mode } = batch.routeRequest;
+      shell.commitHistory(path, mode);
+      // Report the commit before another event can supersede it. Never replay history.
+      enqueue({ kind: 'routeCommit', requestId }, true);
+    }
   }
 
-  function enqueue(event: (typeof queue)[number]) {
+  function enterRoute(shell: ReturnType<typeof mountShell>, route: NonNullable<Batch['routePage']>, sequence: number) {
+    const oldPage = pageInstanceId;
+    // The commit closed the old page in Rust. Only now cancel its host requests.
+    clearPage();
+    routePattern = route.pattern;
+    switch (route.state) {
+      case 'page': {
+        const snapshot = checkedSnapshot(route.page);
+        if (snapshot.sessionId !== sessionId || snapshot.sequence !== sequence || snapshot.pageInstanceId === 0 || snapshot.pageInstanceId === oldPage) {
+          throw new Error('Invalid Tertium route snapshot');
+        }
+        openPage(snapshot);
+        shell.showRoute(route.path, route.state);
+        if (viewAttached) renderView(true);
+        break;
+      }
+      case 'notFound':
+      case 'forbidden':
+        shell.showRoute(route.path, route.state);
+        break;
+      default: throw new Error('Invalid Tertium route state');
+    }
+  }
+
+  function enqueue(event: (typeof queue)[number], next = false) {
     if (closed) return;
     if (queue.length >= MAX_QUEUED_EVENTS) {
       close();
       throw new Error('Tertium event queue is full');
     }
-    queue.push(event);
+    if (next) queue.unshift(event);
+    else queue.push(event);
     if (draining) return;
     draining = true;
     queueMicrotask(() => {
@@ -229,15 +300,29 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
   }
 
   function attach() {
-    if (closed || root) return;
-    const view = createRoot(container);
+    if (closed) return;
+    viewAttached = true;
+    renderView();
+  }
+
+  function renderView(enteringRoute = false) {
+    if (root || !processor || pageInstanceId === undefined) return;
+    const outlet = shell?.outlet ?? container;
+    const view = createRoot(outlet);
     root = view;
     // The attached event can start load. Commit the initial view before queuing it.
     flushSync(() => view.render(<div data-tertium-app tabIndex={-1}><A2uiSurface surface={surface} /></div>));
-    enqueue({ kind: 'attached', pageInstanceId });
+    // A queued navigation must not overtake attachment of the newly committed route.
+    enqueue({ kind: 'attached', pageInstanceId }, enteringRoute);
+    if (enteringRoute) outlet.querySelector<HTMLElement>('[data-tertium-app]')?.focus();
   }
 
   function detach() {
+    viewAttached = false;
+    unmountView();
+  }
+
+  function unmountView() {
     const view = root;
     root = undefined;
     view?.unmount();
@@ -248,18 +333,27 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
     pending.clear();
   }
 
+  function clearPage() {
+    abortRequests();
+    try {
+      unmountView();
+    } finally {
+      processor?.dispose();
+      processor = undefined;
+      pageInstanceId = undefined;
+      shell?.outlet.replaceChildren();
+    }
+  }
+
   function reopen() {
-    const attached = root !== undefined;
-    const snapshot = readSnapshot(session.reopen_json!());
+    const snapshot = checkedSnapshot(JSON.parse(session.reopen_json!()));
     if (snapshot.sessionId !== sessionId || snapshot.pageInstanceId === pageInstanceId || snapshot.sequence < watermark) {
       throw new Error('Invalid Tertium reopened page');
     }
     // Rust invalidates the old page before the host cancels its requests and removes its view.
-    abortRequests();
-    detach();
-    processor?.dispose();
+    clearPage();
     openPage(snapshot);
-    if (attached) attach();
+    if (viewAttached) renderView();
   }
 
   function close() {
@@ -271,13 +365,9 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
       session.close();
     } finally {
       try {
-        abortRequests();
-        try {
-          detach();
-        } finally {
-          processor?.dispose();
-        }
+        clearPage();
       } finally {
+        shell?.dispose();
         session.free();
       }
     }
@@ -286,11 +376,17 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
   try {
     // WASM restarts on reload, so use a browser-generated ID instead of its reset counter.
     if (session.set_session_id) {
-      session.set_session_id(crypto.getRandomValues(new Uint32Array(1))[0]);
+      sessionId = crypto.getRandomValues(new Uint32Array(1))[0];
+      session.set_session_id(sessionId);
     }
-    const snapshot = readSnapshot(session.snapshot_json());
-    sessionId = snapshot.sessionId;
-    openPage(snapshot);
+    if (shellOptions) {
+      shell = mountShell(container, shellOptions, (path, mode) => enqueue({ kind: 'navigate', path, mode }));
+      enqueue({ kind: 'startup', path: shell.startupPath });
+    } else {
+      const snapshot = checkedSnapshot(JSON.parse(session.snapshot_json()));
+      sessionId = snapshot.sessionId;
+      openPage(snapshot);
+    }
     document.addEventListener('visibilitychange', visibilityChanged);
     visibilityChanged();
     attach();
@@ -302,6 +398,16 @@ export function mountApp(container: HTMLElement, session: AppSession, previewScr
   return Object.assign(close, {
     attach,
     detach,
+    navigate(url: string, replace = false) {
+      if (closed) return;
+      if (!shell) throw new Error('This Tertium session does not support navigation');
+      const location = document.defaultView!.location;
+      const destination = new URL(url, location.href);
+      if (destination.protocol !== location.protocol || destination.origin !== location.origin) {
+        throw new Error('Tertium navigation requires a local URL');
+      }
+      enqueue({ kind: 'navigate', path: destination.pathname, mode: replace ? 'replace' : 'push' });
+    },
     reopenForTest() {
       if (closed) return;
       if (!session.reopen_json) throw new Error('This Tertium session cannot reopen its startup page');

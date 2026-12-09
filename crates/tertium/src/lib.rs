@@ -105,6 +105,26 @@
 //!     async fn submit(ctx: ActionContext<Model>) -> Updates { vec![] }
 //! }
 //! ```
+//!
+//! An authenticated page needs a synchronous access hook:
+//!
+//! ```compile_fail
+//! use tertium::PageAccess;
+//! struct Page;
+//! #[tertium::page(access = PageAccess::Authenticated)]
+//! impl Page {}
+//! ```
+//!
+//! A sign-in page must be public:
+//!
+//! ```compile_fail
+//! use tertium::{AccessDecision, PageAccess};
+//! struct Page;
+//! #[tertium::page(access = PageAccess::Authenticated, sign_in = true)]
+//! impl Page {
+//!     fn access() -> AccessDecision { AccessDecision::Allow }
+//! }
+//! ```
 
 mod context;
 
@@ -118,11 +138,11 @@ pub use serde_json::json;
 pub use serde_json::{Map, Value};
 pub use tertium_macros::{PageModel, page};
 pub use tertium_session::{
-    APP_SESSION_VERSION, Action, ModelPatch, SessionError, TertiumAppSession,
+    APP_SESSION_VERSION, AccessDecision, Action, ModelPatch, Route, RouteSpec, RouteTable,
+    SessionError, StartupHook, TertiumAppSession,
 };
 
-/// Access policy declared by a page. This declaration does not enforce access
-/// at runtime; route access checks are outside the authoring API.
+/// Access policy declared by a page. An authenticated page supplies a policy hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageAccess {
     /// The route does not require sign-in.

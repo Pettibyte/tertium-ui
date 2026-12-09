@@ -39,7 +39,7 @@ fn result(
         .unwrap()
 }
 
-fn finish(session: &mut TertiumAppSession, batch: &Batch, status: &str, labels: &[&str]) {
+fn finish(session: &mut TertiumAppSession, batch: &Batch, status: &str, records: &[(&str, &str)]) {
     let completion = result(
         session,
         batch,
@@ -53,9 +53,9 @@ fn finish(session: &mut TertiumAppSession, batch: &Batch, status: &str, labels: 
     assert_eq!(
         rows.patch.value,
         json!(
-            labels
+            records
                 .iter()
-                .map(|label| json!({"label": label}))
+                .map(|(id, label)| json!({"id": id, "label": label}))
                 .collect::<Vec<_>>()
         )
     );
@@ -91,7 +91,10 @@ fn list_transitions_and_retry_keep_one_request_in_flight() {
         &mut session,
         &load,
         "Approvals loaded.",
-        &["Approve laptop purchase", "Approve travel request"],
+        &[
+            ("laptop-42", "Approve laptop purchase"),
+            ("travel-17", "Approve travel request"),
+        ],
     );
 
     let empty = refresh(&mut session, "empty");
@@ -103,7 +106,7 @@ fn list_transitions_and_retry_keep_one_request_in_flight() {
         &mut session,
         &retry,
         "Approvals loaded.",
-        &["Approve travel request"],
+        &[("travel-17", "Approve travel request")],
     );
 
     let slow = refresh(&mut session, "slow");
@@ -119,13 +122,13 @@ fn list_transitions_and_retry_keep_one_request_in_flight() {
         &mut session,
         &slow,
         "Approvals loaded.",
-        &["Approve office supplies"],
+        &[("supplies-09", "Approve office supplies")],
     );
     let next = refresh(&mut session, "laptop");
     finish(
         &mut session,
         &next,
         "Approvals loaded.",
-        &["Approve laptop purchase"],
+        &[("laptop-42", "Approve laptop purchase")],
     );
 }

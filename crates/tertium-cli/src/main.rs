@@ -26,6 +26,8 @@ fn run() -> Result<(), String> {
     match args.as_slice() {
         ["new", name] => generate::starter(&cwd, name),
         ["check"] | ["build", "web"] | ["dev", "web"] => {
+            let dev = args[0] == "dev";
+            let initial = dev.then(|| source_snapshot(&cwd));
             let project = discover(&cwd)?;
             let contracts = generate::contracts(&cwd, &project)?;
             let screens = check(&project, &contracts)?;
@@ -36,22 +38,12 @@ fn run() -> Result<(), String> {
             if !project.targets.iter().any(|target| target == "web") {
                 return Err("web is not a selected target".into());
             }
-            let index = project
-                .pages
-                .iter()
-                .position(|page| page.route == "/")
-                .ok_or("The Web host needs an index page at /")?;
-            // Until routing enforces access, the host can open only a public page.
-            if contracts[index]["access"] != "public" {
-                return Err(
-                    "The Web startup page must be public until the access router is available"
-                        .into(),
-                );
+            if !project.pages.iter().any(|page| page.route == "/") {
+                return Err("The Web host needs an index page at /".into());
             }
-            let dev = args[0] == "dev";
-            let web = generate::web(&cwd, &project.name, &screens[index], dev)?;
-            if dev {
-                preview(&cwd, &web, project, contracts, index, &screens[index])
+            let web = generate::web(&cwd, &project, &screens, dev)?;
+            if let Some(initial) = initial {
+                preview(&cwd, &web, project, contracts, screens, initial)
             } else {
                 command(&web, "npm", &["exec", "--", "vite", "build"])?;
                 println!("Web bundle: dist/web/");
@@ -67,6 +59,7 @@ fn run() -> Result<(), String> {
 
 // Contract extraction returns one entry per page in discovery order.
 fn check(project: &Project, contracts: &[Value]) -> Result<Vec<Value>, String> {
+    validate_access(project, contracts)?;
     project
         .pages
         .iter()
@@ -75,12 +68,54 @@ fn check(project: &Project, contracts: &[Value]) -> Result<Vec<Value>, String> {
         .collect()
 }
 
+fn validate_access(project: &Project, contracts: &[Value]) -> Result<(), String> {
+    let mut sign_in: Option<&Page> = None;
+    let mut protected: Option<&Page> = None;
+    for (page, contract) in project.pages.iter().zip(contracts) {
+        if contract["access"] == "authenticated" {
+            protected.get_or_insert(page);
+            if contract["accessHook"] != true {
+                return Err(format!(
+                    "{}: protected route {} needs an access hook",
+                    page.controller.display(),
+                    page.route
+                ));
+            }
+        }
+        if contract["signIn"] == true {
+            if let Some(prior) = sign_in.replace(page) {
+                return Err(format!(
+                    "{}: duplicate sign-in marker (also in {})",
+                    page.controller.display(),
+                    prior.controller.display()
+                ));
+            }
+            if contract["access"] != "public" || !page.params.is_empty() {
+                return Err(format!(
+                    "{}: sign-in route {} must be public and have no parameters",
+                    page.controller.display(),
+                    page.route
+                ));
+            }
+        }
+    }
+    if let (Some(page), None) = (protected, sign_in) {
+        return Err(format!(
+            "{}: protected route {} needs a public sign-in page",
+            page.controller.display(),
+            page.route
+        ));
+    }
+    Ok(())
+}
+
 fn read_screen(page: &Page, contract: &Value) -> Result<Value, String> {
     let value = serde_json::from_slice(
         &fs::read(&page.screen).map_err(|e| format!("{}: {e}", page.screen.display()))?,
     )
     .map_err(|e| format!("{}: {e}", page.screen.display()))?;
-    check_screen(&page.screen, &value, contract)?;
+    check_screen(&page.screen, &value, contract)
+        .map_err(|error| format!("route {}: {error}", page.route))?;
     Ok(value)
 }
 
@@ -89,10 +124,10 @@ fn read_screen(page: &Page, contract: &Value) -> Result<Value, String> {
 fn preview(
     root: &Path,
     web: &Path,
-    mut project: Project,
+    project: Project,
     mut contracts: Vec<Value>,
-    index: usize,
-    initial: &Value,
+    mut compiled: Vec<Value>,
+    mut last: SourceSnapshot,
 ) -> Result<(), String> {
     let mut child = Command::new("npm")
         .args(["exec", "--", "vite"])
@@ -100,9 +135,10 @@ fn preview(
         .stdin(Stdio::null())
         .spawn()
         .map_err(|e| format!("npm: {e}"))?;
-    let mut last = source_snapshot(root);
-    let mut wiring = generate::wiring(initial);
-    let mut surface_id = initial["createSurface"]["surfaceId"].clone();
+    let manifest = root.join("tertium.json");
+    let initial_manifest = last.get(&manifest).cloned();
+    let mut published = generate::preview_screens(&project, &compiled);
+    let mut needs_rebuild = false;
     let result = (|| loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return if status.success() {
@@ -116,51 +152,55 @@ fn preview(
         if next == last {
             continue;
         }
-        let contract_changed = next.keys().ne(last.keys())
-            || next.iter().any(|(path, bytes)| {
-                !path.to_str().is_some_and(|name| name.ends_with(".t.json"))
-                    && last.get(path) != Some(bytes)
-            });
+        let is_rust_input = |path: &&PathBuf| {
+            **path != manifest && !path.to_str().is_some_and(|name| name.ends_with(".t.json"))
+        };
+        needs_rebuild |= next
+            .iter()
+            .filter(|(path, _)| is_rust_input(path))
+            .ne(last.iter().filter(|(path, _)| is_rust_input(path)));
         last = next;
         let refresh = (|| {
-            if contract_changed || contracts.is_empty() {
-                // If this rebuild fails, the next edit must retry contract extraction.
-                contracts.clear();
-                let candidate = discover(root)?;
-                let metadata = generate::contracts(root, &candidate)?;
-                if candidate
-                    .pages
-                    .get(index)
-                    .is_none_or(|page| page.route != "/")
-                {
-                    return Err("The index route changed. Restart preview".into());
-                }
-                let checked = check(&candidate, &metadata)?;
-                if metadata[index]["access"] != "public" {
-                    return Err("The startup page must be public".into());
-                }
-                generate::wasm(root, web)?;
-                wiring = generate::wiring(&checked[index]);
-                surface_id = checked[index]["createSurface"]["surfaceId"].clone();
-                project = candidate;
-                contracts = metadata;
+            if last.get(&manifest) != initial_manifest.as_ref() {
+                return Err("tertium.json changed. Restart preview".into());
             }
-            let screens = check(&project, &contracts)?;
-            let value = &screens[index];
-            // These IDs select handlers registered in WASM, not just rendered controls.
-            if value["createSurface"]["surfaceId"] != surface_id
-                || generate::wiring(value) != wiring
+            let candidate = discover(root)?;
+            if candidate
+                .pages
+                .iter()
+                .map(page_key)
+                .ne(project.pages.iter().map(page_key))
             {
-                return Err(
-                    "Action sources or surface ID changed. Restart preview to rebuild registration"
-                        .into(),
-                );
+                return Err("The route table changed. Restart preview".into());
             }
-            generate::preview_files(web, Some(value), "")
+            let screens = if needs_rebuild {
+                // Leave this flag set after an error so the next edit retries the rebuild.
+                let metadata = generate::contracts(root, &candidate)?;
+                let screens = check(&candidate, &metadata)?;
+                generate::wasm(root, web, &candidate, &screens)?;
+                compiled = screens.clone();
+                contracts = metadata;
+                needs_rebuild = false;
+                screens
+            } else {
+                let screens = check(&project, &contracts)?;
+                for ((bundle, screen), page) in compiled.iter().zip(&screens).zip(&project.pages) {
+                    if generate::wire_signature(bundle) != generate::wire_signature(screen) {
+                        return Err(format!(
+                            "{}: action sources or surface ID changed for {}. Restart preview",
+                            page.screen.display(),
+                            page.route
+                        ));
+                    }
+                }
+                screens
+            };
+            published = generate::preview_screens(&project, &screens);
+            generate::preview_files(web, &published, "")
         })();
         if let Err(error) = refresh {
             eprintln!("{error}");
-            generate::preview_files(web, None, &error)?;
+            generate::preview_files(web, &published, &error)?;
         }
     })();
     let _ = child.kill();
@@ -168,8 +208,14 @@ fn preview(
     result
 }
 
+fn page_key(page: &Page) -> (&str, &Path, &Path) {
+    (&page.route, &page.screen, &page.controller)
+}
+
+type SourceSnapshot = std::collections::BTreeMap<PathBuf, Vec<u8>>;
+
 // Watch app inputs only. Generated files would trigger another refresh on each write.
-fn source_snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+fn source_snapshot(root: &Path) -> SourceSnapshot {
     fn collect(path: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
         let Ok(list) = fs::read_dir(path) else {
             return;

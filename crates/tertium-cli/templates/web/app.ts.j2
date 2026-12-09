@@ -1,0 +1,12 @@
+import init, {open_web_app_session} from './pkg/app.js';
+import {APP_SESSION_VERSION, mountApp} from './src/react/host.tsx';
+{% if dev %}
+import preview from './preview.json';
+document.querySelector('#diagnostic').textContent = preview.message;
+const screens = preview.screens;
+{% else %}
+const screens = undefined;
+{% endif %}
+await init();
+const close = mountApp(document.querySelector('#app'), open_web_app_session(APP_SESSION_VERSION), screens, {{ namespace }}, {drawer: {{ drawer }}});
+window.addEventListener('pagehide', (event) => { if (!event.persisted) close(); });

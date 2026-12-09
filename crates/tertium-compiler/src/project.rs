@@ -1,5 +1,6 @@
 //! Read app configuration and map paired source files to ordered URL patterns.
 
+use heck::{ToSnakeCase, ToUpperCamelCase};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,6 +18,8 @@ pub struct Project {
     pub name: String,
     /// Client targets from the manifest, in declaration order.
     pub targets: Vec<String>,
+    /// Whether the app supplies a crate-root startup callback.
+    pub startup: bool,
     /// Pages in match order, with literals before parameters at each segment.
     pub pages: Vec<Page>,
     /// Drawer entries in display order.
@@ -40,10 +43,23 @@ pub struct Page {
     pub route: String,
     /// Required parameter names in URL order.
     pub params: Vec<String>,
+    /// Rust destination type derived from the URL pattern.
+    pub destination: String,
+    /// Rust argument field and wrapper names in URL order.
+    pub arguments: Vec<RouteArgument>,
+}
+
+/// Names needed to generate one typed route argument.
+#[derive(Debug)]
+pub struct RouteArgument {
+    /// Field in the destination struct.
+    pub field: String,
+    /// Route-specific wrapper type.
+    pub ty: String,
 }
 
 /// A link to a page that needs no path parameters.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrawerEntry {
     /// The literal route pattern of the page.
@@ -57,6 +73,8 @@ pub struct DrawerEntry {
 struct Manifest {
     name: String,
     targets: Vec<String>,
+    #[serde(default)]
+    startup: bool,
     #[serde(default)]
     drawer: Vec<DrawerEntry>,
     android: Option<Android>,
@@ -104,6 +122,7 @@ pub fn discover(root: &Path) -> Result<Project, String> {
         return Err(at(&app, "no page sources found"));
     }
     let mut routes: BTreeMap<Vec<Segment>, Page> = BTreeMap::new();
+    let mut type_paths = BTreeMap::new();
     for (stem, pair) in pairs {
         let screen = pair.screen.ok_or_else(|| {
             at(
@@ -125,6 +144,18 @@ pub fn discover(root: &Path) -> Result<Project, String> {
                 ),
             ));
         }
+        let (destination, arguments) = route_names(&route, &params).map_err(|e| at(&screen, e))?;
+        for ty in std::iter::once(&destination).chain(arguments.iter().map(|arg| &arg.ty)) {
+            if let Some(prior) = type_paths.insert(ty.clone(), screen.clone()) {
+                return Err(at(
+                    &screen,
+                    format!(
+                        "generated route name {ty} collides with {}",
+                        prior.display()
+                    ),
+                ));
+            }
+        }
         routes.insert(
             segments,
             Page {
@@ -132,6 +163,8 @@ pub fn discover(root: &Path) -> Result<Project, String> {
                 controller,
                 route,
                 params,
+                destination,
+                arguments,
             },
         );
     }
@@ -154,6 +187,7 @@ pub fn discover(root: &Path) -> Result<Project, String> {
         root,
         name: manifest.name,
         targets: manifest.targets,
+        startup: manifest.startup,
         pages,
         drawer: manifest.drawer,
         android_application_id: manifest.android.map(|item| item.application_id),
@@ -323,6 +357,56 @@ fn route_for(app: &Path, stem: &Path) -> Result<(Vec<Segment>, String, Vec<Strin
         route.push('/');
     }
     Ok((segments, route, params))
+}
+
+// Name `/` Index. Join the CamelCase segments of other URLs, using Detail for a
+// parameter segment. Groups and trailing index filenames do not affect the name.
+fn route_names(route: &str, params: &[String]) -> Result<(String, Vec<RouteArgument>), String> {
+    let mut destination = if route == "/" {
+        "Index".to_owned()
+    } else {
+        route[1..]
+            .split('/')
+            .map(|part| {
+                if part.starts_with('[') {
+                    "Detail".to_owned()
+                } else {
+                    part.to_upper_camel_case()
+                }
+            })
+            .collect::<String>()
+    };
+    if destination == "Self"
+        || !destination
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+    {
+        destination.insert_str(0, "Route");
+    }
+    let mut fields = BTreeSet::new();
+    let mut arguments = Vec::new();
+    for param in params {
+        let mut field = param.to_snake_case();
+        if field.is_empty()
+            || matches!(field.as_str(), "self" | "super" | "crate")
+            || field.starts_with(|c: char| c.is_ascii_digit())
+        {
+            field.insert_str(0, "param_");
+        }
+        if !fields.insert(field.clone()) {
+            return Err(format!(
+                "route {route} has a duplicate generated field {field}"
+            ));
+        }
+        let suffix = param.to_upper_camel_case();
+        let suffix = if suffix.is_empty() { "Param" } else { &suffix };
+        arguments.push(RouteArgument {
+            field,
+            ty: format!("{destination}{suffix}"),
+        });
+    }
+    Ok((destination, arguments))
 }
 
 fn delimited(part: &str, start: char, end: char) -> Option<&str> {
