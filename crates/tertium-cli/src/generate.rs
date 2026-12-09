@@ -155,6 +155,7 @@ pub(super) fn contracts(root: &Path, project: &Project) -> Result<Vec<Value>, St
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {{
     let mut session = tertium::TertiumAppSession::open(version, {id:?}, include_str!({screen:?})).map_err(|e| e.to_string())?;
+    page_{index}::__tertium_configure(&mut session).map_err(|e| e.to_string())?;
     {registrations}
     Ok(session.into())
 }}
@@ -214,7 +215,12 @@ pub(super) fn wiring(surface: &Value) -> Vec<(String, String)> {
 
 /// Generate a Web project under `.tertium/` and prepare its WASM and npm dependencies.
 /// Only a development project reads a startup screen outside WASM.
-pub(super) fn web(root: &Path, screen: &Value, dev: bool) -> Result<PathBuf, String> {
+pub(super) fn web(
+    root: &Path,
+    app_name: &str,
+    screen: &Value,
+    dev: bool,
+) -> Result<PathBuf, String> {
     let generated = root.join(".tertium");
     let web = generated.join("hosts/web");
     let checkout = Path::new(CHECKOUT);
@@ -224,6 +230,7 @@ pub(super) fn web(root: &Path, screen: &Value, dev: bool) -> Result<PathBuf, Str
         "hosts/web/package-lock.json",
         "hosts/web/src/react/host.tsx",
         "hosts/web/src/react/visibility.tsx",
+        "hosts/web/src/requests.ts",
         "catalogs/tertium/v1/catalog.json",
     ] {
         let source = checkout.join(path);
@@ -251,6 +258,8 @@ pub(super) fn web(root: &Path, screen: &Value, dev: bool) -> Result<PathBuf, Str
     if dev {
         preview_files(&web, Some(screen), "")?;
     }
+    // The app name scopes keys on a shared origin independently of the live session.
+    let namespace = serde_json::to_string(app_name).map_err(|error| error.to_string())?;
     write(
         &web.join("app.ts"),
         &format!(
@@ -258,7 +267,7 @@ pub(super) fn web(root: &Path, screen: &Value, dev: bool) -> Result<PathBuf, Str
 import {{APP_SESSION_VERSION, mountApp}} from './src/react/host.tsx';
 {startup}
 await init();
-const close = mountApp(document.querySelector('#app'), open_web_app_session(APP_SESSION_VERSION), screen);
+const close = mountApp(document.querySelector('#app'), open_web_app_session(APP_SESSION_VERSION), screen, {namespace});
 window.addEventListener('pagehide', (event) => {{ if (!event.persisted) close(); }});
 "#
         ),

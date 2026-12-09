@@ -1,9 +1,7 @@
 //! Entry point of the validation form sample.
 //!
-//! This file is the wiring by hand that Milestone 2 will generate: name the
-//! surface, embed the screen, register each action. The form rule lives in
-//! `app/index.t.rs` and the runtime in `crates/tertium-session`, so nothing
-//! here is app logic beyond the registration itself.
+//! This sample keeps its original hand-written registration as a regression test
+//! for the session and Web host. The form rule lives in `app/index.t.rs`.
 
 // The controller is included as a module, not a crate, so an app keeps one
 // paired `.t.json` and `.t.rs` per page. That is the layout the future compiler
@@ -40,8 +38,7 @@ pub fn open_app_session(version: u32) -> Result<TertiumAppSession, SessionError>
 }
 
 /// The WASM entry point that `samples/validation-form/web.ts` calls after it
-/// loads the module. The returned object is what `hosts/web/src/react/host.tsx` treats
-/// as an `AppSession`: `surface_json`, `dispatch_json`, `close`, then `free`.
+/// loads the module. The returned session uses the same Web bridge as generated apps.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {

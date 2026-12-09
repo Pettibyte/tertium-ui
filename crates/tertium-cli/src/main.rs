@@ -49,7 +49,7 @@ fn run() -> Result<(), String> {
                 );
             }
             let dev = args[0] == "dev";
-            let web = generate::web(&cwd, &screens[index], dev)?;
+            let web = generate::web(&cwd, &project.name, &screens[index], dev)?;
             if dev {
                 preview(&cwd, &web, project, contracts, index, &screens[index])
             } else {

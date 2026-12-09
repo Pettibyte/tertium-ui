@@ -33,6 +33,7 @@ fn expand_model(input: DeriveInput) -> Result<Tokens> {
     };
     let name = input.ident;
     let mut generics = input.generics;
+    // Ask each field type for its descriptor so nested models use the same contract.
     let descriptors = fields.named.iter().map(|field| {
         let key = wire_name(field.ident.as_ref().expect("named field"));
         let ty = &field.ty;
@@ -59,8 +60,8 @@ fn expand_model(input: DeriveInput) -> Result<Tokens> {
     })
 }
 
-/// Declare the access policy, optional model, and synchronous actions of one
-/// page. Apply this to an inherent impl in the page's own module.
+/// Declare a page's access policy, optional model, load hook, and actions.
+/// Apply this to an inherent impl in the page's own module.
 #[proc_macro_attribute]
 pub fn page(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as PageArgs);
@@ -73,29 +74,53 @@ pub fn page(args: TokenStream, input: TokenStream) -> TokenStream {
 struct PageArgs {
     access: Expr,
     model: Option<Type>,
+    rust_seed: bool,
 }
 
 impl Parse for PageArgs {
     fn parse(input: ParseStream<'_>) -> Result<Self> {
-        let (mut access, mut model) = (None, None);
+        let (mut access, mut model, mut rust_seed) = (None, None, false);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
                 "access" if access.is_none() => access = Some(input.parse()?),
                 "model" if model.is_none() => model = Some(input.parse()?),
-                "access" | "model" => {
+                "seed" if !rust_seed => {
+                    let source: Ident = input.parse()?;
+                    if source != "rust" {
+                        return Err(Error::new(source.span(), "expected `seed = rust`"));
+                    }
+                    rust_seed = true;
+                }
+                "access" | "model" | "seed" => {
                     return Err(Error::new(key.span(), "duplicate page argument"));
                 }
-                _ => return Err(Error::new(key.span(), "expected `access` or `model`")),
+                _ => {
+                    return Err(Error::new(
+                        key.span(),
+                        "expected `access`, `model`, or `seed`",
+                    ));
+                }
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
+        // Require an explicit access policy. A model alone does not opt in to a Rust seed.
         let access =
             access.ok_or_else(|| Error::new(Span::call_site(), "page requires `access = ...`"))?;
-        Ok(Self { access, model })
+        if rust_seed && model.is_none() {
+            return Err(Error::new(
+                Span::call_site(),
+                "`seed = rust` requires `model = ...`",
+            ));
+        }
+        Ok(Self {
+            access,
+            model,
+            rust_seed,
+        })
     }
 }
 
@@ -108,16 +133,14 @@ struct Parameter<'a> {
     ty: &'a Type,
 }
 
+// Generated wrappers call associated functions and decode arguments by name.
+// A receiver or a destructuring pattern does not fit this contract.
 fn action_params(method: &ImplItemFn) -> Result<Vec<Parameter<'_>>> {
     let sig = &method.sig;
-    if sig.asyncness.is_some()
-        || sig.unsafety.is_some()
-        || sig.abi.is_some()
-        || sig.variadic.is_some()
-    {
+    if sig.unsafety.is_some() || sig.abi.is_some() || sig.variadic.is_some() {
         return Err(Error::new_spanned(
             sig,
-            "page actions must be safe, synchronous Rust functions",
+            "page handlers must be safe Rust functions",
         ));
     }
     if !sig.generics.params.is_empty() {
@@ -162,19 +185,48 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
             "page requires a non-generic inherent impl",
         ));
     }
-    let PageArgs { access, model } = args;
-    let model = match model {
+    let PageArgs {
+        access,
+        model,
+        rust_seed,
+    } = args;
+    let model_descriptor = match &model {
         Some(ty) => quote!(<#ty as ::tertium::PageModel>::descriptor()),
         None => quote!(::tertium::json!({})),
     };
+    // Use the same seed helper for the compiler check and runtime startup.
+    // The compiler reports seed errors against the source. Startup rejects an invalid seed.
+    let (seed_contract, seed_session) = if rust_seed {
+        let ty = model.as_ref().expect("seed argument checked");
+        let seed = quote!(::tertium::__private::rust_seed::<#ty>());
+        (
+            quote! {
+                match #seed {
+                    Ok(value) => contract["seed"] = value,
+                    Err(error) => contract["seedError"] = ::tertium::Value::String(error.to_string()),
+                }
+            },
+            quote! {
+                let seed = #seed.map_err(|_| ::tertium::SessionError::InvalidSeed)?;
+                _session.set_seed(seed)?;
+            },
+        )
+    } else {
+        (Tokens::new(), Tokens::new())
+    };
     let self_ty = &input.self_ty;
+    // One pass keeps the compiler metadata and runtime wrappers in sync.
+    // Load hooks go into startup code, not the list of screen actions.
     let mut actions = Vec::new();
     let mut handlers = Vec::new();
+    let mut load_hooks = Vec::new();
     for item in &input.items {
         let ImplItem::Fn(method) = item else { continue };
         let params = action_params(method)?;
         let method_name = &method.sig.ident;
         let action = wire_name(method_name);
+        // Copy the method's cfg gates to each generated use. A gated method must not
+        // leave metadata or a wrapper behind in a build that omits it.
         let cfg: Vec<_> = method
             .attrs
             .iter()
@@ -190,6 +242,47 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
                 "page actions support `cfg`, not `cfg_attr`",
             ));
         }
+        let is_async = method.sig.asyncness.is_some();
+        // A synchronous JSON-seeded declaration named `load` remains an action.
+        let is_load = method_name.unraw() == "load" && (is_async || rust_seed);
+        if is_load && (!is_async || params.len() != 1) {
+            return Err(Error::new_spanned(
+                &method.sig,
+                "load must be `async fn load(ctx: ActionContext<Model>)`",
+            ));
+        }
+        // The runtime supplies the context. Only the remaining arguments come from A2UI.
+        // The generated call lets Rust check that the context uses the declared model.
+        let (params, context) = if is_async {
+            let model = model.as_ref().ok_or_else(|| {
+                Error::new_spanned(&method.sig, "async page handlers require `model = ...`")
+            })?;
+            let (ctx, payload) = params.split_first().ok_or_else(|| {
+                Error::new_spanned(
+                    &method.sig,
+                    "async page actions need an owned ActionContext<Model> first",
+                )
+            })?;
+            if matches!(ctx.ty, Type::Reference(_) | Type::ImplTrait(_)) {
+                return Err(Error::new_spanned(
+                    ctx.ty,
+                    "expected an owned ActionContext<Model>",
+                ));
+            }
+            (payload, Some(quote!(::tertium::ActionContext::<#model>)))
+        } else {
+            (params.as_slice(), None)
+        };
+        // Skip action generation so a screen cannot dispatch the load hook.
+        if is_load {
+            load_hooks.push(quote! {
+                #(#cfg)*
+                _session.register_load(|ctx| {
+                    ::std::boxed::Box::pin(<#self_ty>::#method_name(#context::__from_page(ctx)))
+                })?;
+            });
+            continue;
+        }
         let descriptors = params.iter().map(|Parameter { ident, ty }| {
             let name = wire_name(ident);
             quote!(#name: <#ty as ::tertium::PageModel>::descriptor())
@@ -204,24 +297,37 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
         let call_args = params
             .iter()
             .map(|Parameter { ident, .. }| quote!(_payload.#ident));
-        // A single ordered parameter list defines the descriptor, named fields,
-        // and positional Rust call. JSON object order has no effect on the call.
+        // Both wrapper paths decode the same payload. Only the async path gets a
+        // page context and returns a future for the runtime to poll.
+        let register = if let Some(context) = context {
+            quote! {
+                _session.register_async::<::tertium::__private::NamedPayload<__TertiumPayload>>(
+                    _action,
+                    _source,
+                    |ctx, ::tertium::__private::NamedPayload(_payload)| {
+                        ::std::boxed::Box::pin(<#self_ty>::#method_name(#context::__from_page(ctx), #(#call_args),*))
+                    },
+                )
+            }
+        } else {
+            quote! {
+                _session.register::<::tertium::__private::NamedPayload<__TertiumPayload>>(
+                    _action,
+                    _source,
+                    |::tertium::__private::NamedPayload(_payload)| -> ::tertium::Updates {
+                        <#self_ty>::#method_name(#(#call_args),*)
+                    },
+                )
+            }
+        };
+        // Keep descriptors, named fields, and call order tied to one parameter list.
         handlers.push(quote! {
             #(#cfg)*
             #action => {
-                let handle = <#self_ty>::#method_name;
-                {
-                    #[derive(::tertium::serde::Deserialize)]
-                    #[serde(crate = "::tertium::serde", deny_unknown_fields)]
-                    struct __TertiumPayload { #(#fields),* }
-                    _session.register::<::tertium::__private::NamedPayload<__TertiumPayload>>(
-                        _action,
-                        _source,
-                        move |::tertium::__private::NamedPayload(_payload)| -> ::tertium::Updates {
-                            handle(#(#call_args),*)
-                        },
-                    )
-                }
+                #[derive(::tertium::serde::Deserialize)]
+                #[serde(crate = "::tertium::serde", deny_unknown_fields)]
+                struct __TertiumPayload { #(#fields),* }
+                #register
             }
         });
     }
@@ -235,11 +341,23 @@ fn expand_page(args: PageArgs, input: ItemImpl) -> Result<Tokens> {
                 ::tertium::PageAccess::Public => "public",
                 ::tertium::PageAccess::Authenticated => "authenticated",
             };
-            let model = #model;
+            let model = #model_descriptor;
             #[allow(unused_mut)]
             let mut actions = ::tertium::Map::new();
             #(#actions)*
-            ::tertium::json!({ "access": access, "model": model, "actions": ::tertium::Value::Object(actions) })
+            #[allow(unused_mut)]
+            let mut contract = ::tertium::json!({ "access": access, "model": model, "actions": ::tertium::Value::Object(actions) });
+            #seed_contract
+            contract
+        }
+
+        /// Configure the page seed and load hook before the initial view attaches.
+        pub(crate) fn __tertium_configure(
+            _session: &mut ::tertium::TertiumAppSession,
+        ) -> ::core::result::Result<(), ::tertium::SessionError> {
+            #seed_session
+            #(#load_hooks)*
+            ::core::result::Result::Ok(())
         }
 
         /// Register one action for a compiler-checked source component.

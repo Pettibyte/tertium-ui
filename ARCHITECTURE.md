@@ -1,58 +1,59 @@
-# Tertium architecture: Milestones 1 and 2
+# Tertium architecture: Milestones 1–3
 
-Tertium builds a Web app from A2UI screens and Rust controllers. Rust runs as WebAssembly (WASM) in the browser. The upstream A2UI React renderer shows the screens in the DOM. The app does not need a server to process actions.
+Tertium builds a Web app from A2UI screens and Rust controllers. Rust runs as WebAssembly (WASM) on the browser main thread, not in a worker. The upstream A2UI React renderer shows the screens in the DOM. The app does not need a server to process actions.
 
-Milestone 1 proved the action and update flow with manual registration. Milestone 2 added `ttm`, source checks, and generated registration. The [Milestone 1 sample](samples/validation-form/src/lib.rs#L32) remains a regression test for the same runtime and host.
+Milestone 1 proved the action and update flow with manual registration. Milestone 2 added `ttm`, source checks, and generated registration. Milestone 3 added page instances, asynchronous work, snapshot recovery, lifecycle handling, and local storage to the Web host.
 
 ## Parts and responsibilities
 
 | Part | Responsibility | Source |
 | --- | --- | --- |
-| App sources | The `.t.json` file defines a screen and its bindings. The paired `.t.rs` file defines Rust actions and page types. | [Screen example](samples/validation-form/app/index.t.json#L1), [`crates/tertium-cli/src/generate.rs:16`](crates/tertium-cli/src/generate.rs#L16) (starter controller) |
-| CLI | `ttm` creates projects and coordinates checks, builds, and preview. | [`crates/tertium-cli/src/main.rs:22`](crates/tertium-cli/src/main.rs#L22) |
-| Compiler | The compiler finds pages and checks screens against local A2UI schemas and Rust contracts. | [`crates/tertium-compiler/src/project.rs:87`](crates/tertium-compiler/src/project.rs#L87), [`crates/tertium-compiler/src/screen.rs:16`](crates/tertium-compiler/src/screen.rs#L16) |
-| Rust authoring API | `PageModel` describes Rust types. `#[tertium::page]` generates metadata and typed action wrappers from the same Rust declarations. | [`crates/tertium/src/lib.rs:74`](crates/tertium/src/lib.rs#L74), [`crates/tertium-macros/src/lib.rs:158`](crates/tertium-macros/src/lib.rs#L158) |
-| Runtime | A Tertium app session is one instance of the runtime. It holds the startup surface and the registered action handlers until the host closes it. | [`crates/tertium-session/src/lib.rs:102`](crates/tertium-session/src/lib.rs#L102) |
-| Web host | The WASM bridge carries JSON text. The React adapter owns the renderer and converts model patches to A2UI messages. The renderer owns the live input values. | [`hosts/web/bridge/src/lib.rs:42`](hosts/web/bridge/src/lib.rs#L42), [`hosts/web/src/react/host.tsx:22`](hosts/web/src/react/host.tsx#L22) |
+| App sources | A `.t.json` file defines a screen and its bindings. The paired `.t.rs` file defines its model and actions. | [Validation form](samples/validation-form/app), [Approval list](samples/approval-list/app) |
+| CLI and compiler | `ttm` creates projects and coordinates checks, builds, and preview. The compiler discovers pages and checks screens against the pinned schemas and Rust contracts. | [CLI](crates/tertium-cli/src/main.rs), [Compiler](crates/tertium-compiler/src) |
+| Rust authoring API | `PageModel` describes field types. `#[tertium::page]` generates compiler metadata and typed wrappers. `ActionContext` gives async handlers page-scoped updates and access to host requests. | [Page macro](crates/tertium-macros/src/lib.rs), [Action context](crates/tertium/src/context.rs) |
+| Runtime | The app session owns page identity, committed app values, and pending work. It returns ordered batches and state-only snapshots. | [Session](crates/tertium-session/src/lib.rs), [Page runtime](crates/tertium-session/src/page.rs) |
+| Web host | The WASM bridge carries JSON text. The React adapter owns the event queue and renderer. The renderer owns live input, focus, and selection. | [WASM bridge](hosts/web/bridge/src/lib.rs), [React adapter](hosts/web/src/react/host.tsx), [Host requests](hosts/web/src/requests.ts) |
 
-The app session version and A2UI wire version are separate. The app session returns model patches, not A2UI messages. This boundary keeps the Rust runtime independent of React and WASM. See [`crates/tertium-session/src/lib.rs:15`](crates/tertium-session/src/lib.rs#L15).
+The session contract is version 2. It is separate from the pinned A2UI 1.0 wire protocol. The runtime returns model patches, not A2UI messages. The Web host translates them to `updateDataModel`, so the runtime does not depend on the renderer or WASM bindings.
 
-## Create and check an app
+## From sources to a running page
 
-1. `ttm new my-app` writes `tertium.json`, a Cargo project, and a starter page. The new project can live outside the Tertium checkout. Its Cargo dependencies still point to that checkout. [`crates/tertium-cli/src/generate.rs:40`](crates/tertium-cli/src/generate.rs#L40)
-2. `ttm check` discovers the screen and controller pairs under `app/`. The compiler derives route patterns from file paths and rejects conflicts. [`crates/tertium-compiler/src/project.rs:87`](crates/tertium-compiler/src/project.rs#L87)
-3. The CLI writes Rust registration and route metadata under `.tertium/`. Cargo runs a local helper to extract the access declaration, model types, and action inputs. The same Rust declarations supply the action wrappers. [`crates/tertium-cli/src/generate.rs:105`](crates/tertium-cli/src/generate.rs#L105), [`crates/tertium-macros/src/lib.rs:158`](crates/tertium-macros/src/lib.rs#L158)
-4. The compiler checks each `createSurface` against the pinned A2UI schemas and the component catalog. Then it checks child references, Web support, bindings, and action arguments. Inside a `ChildList` template, a relative binding uses the item type. [`crates/tertium-compiler/src/schema.rs:109`](crates/tertium-compiler/src/schema.rs#L109), [`crates/tertium-compiler/src/screen.rs:20`](crates/tertium-compiler/src/screen.rs#L20)
-5. If a field binds to `/missing`, the CLI reports the screen path, the component, and the bad binding. The check does not build WASM or run Vite. [`crates/tertium-cli/src/main.rs:69`](crates/tertium-cli/src/main.rs#L69), [`crates/tertium-cli/tests/starter.rs:25`](crates/tertium-cli/tests/starter.rs#L25)
+`ttm new my-app` creates a Cargo project and a starter page. The project can live outside the Tertium checkout, but its dependencies still point there. `ttm check` discovers page pairs and rejects conflicting route patterns. It writes registration and route metadata under `.tertium/`. Cargo runs a local helper to extract the access declaration, model types, action inputs, and any Rust seed. The check does not build WASM or run Vite. See the [generator](crates/tertium-cli/src/generate.rs).
 
-## Build and open the app
+The [screen checker](crates/tertium-compiler/src/screen.rs) checks the A2UI schema, supported controls, child references, bindings, and action arguments. A relative binding inside a `ChildList` uses the item type. A diagnostic identifies the screen and the component or binding that failed. A page can keep its JSON seed or opt into `seed = rust`. A Rust seed comes from `Default` and `Serialize`, must match the model descriptor, and cannot coexist with `createSurface.dataModel`.
 
-1. `ttm build web` runs the same checks. The current host opens only the public index page at `/`. Other pages contribute route metadata but do not open in the browser. [`crates/tertium-cli/src/main.rs:22`](crates/tertium-cli/src/main.rs#L22)
-2. The generated Rust entry point bundles the index screen and registers its actions. The CLI copies the Web host and Tertium catalog into `.tertium/`. It compiles the app with `wasm-pack` and uses Vite to write `dist/web/`. [`crates/tertium-cli/src/generate.rs:156`](crates/tertium-cli/src/generate.rs#L156), [`crates/tertium-cli/src/generate.rs:217`](crates/tertium-cli/src/generate.rs#L217)
-3. The browser loads the WASM module and opens a Tertium app session. The React adapter passes the bundled screen to the A2UI message processor. The processor creates a surface, and `A2uiSurface` renders it. [`crates/tertium-cli/src/generate.rs:258`](crates/tertium-cli/src/generate.rs#L258), [`hosts/web/src/react/host.tsx:50`](hosts/web/src/react/host.tsx#L50)
+`ttm build web` runs the same checks. The generated entry point bundles the public index screen and registers its seed, load hook, and actions as applicable. Other pages contribute route metadata, but the Web host does not open them. The CLI copies the host and catalog into `.tertium/`, builds WASM with `wasm-pack`, and uses Vite to write `dist/web/`.
 
-## Submit the form
+The browser opens a session and reads its startup snapshot. The React adapter passes the bundled screen to the A2UI message processor and applies Rust seed values before it mounts the view. If the page declares `load`, Rust runs it after the first view attaches to that page instance.
 
-1. The renderer writes typed text to `/reference` in its live model. It does not call Rust for each keystroke. If the user selects **Check code**, the renderer resolves the current value into the `check_reference` action context. [`samples/validation-form/app/index.t.json:6`](samples/validation-form/app/index.t.json#L6)
-2. The React adapter sends the action name, surface ID, source component ID, and resolved context as JSON. The WASM bridge decodes the action. The session checks the surface and source before the registered wrapper decodes the typed arguments. [`hosts/web/src/react/host.tsx:22`](hosts/web/src/react/host.tsx#L22), [`hosts/web/bridge/src/lib.rs:42`](hosts/web/bridge/src/lib.rs#L42), [`crates/tertium-session/src/lib.rs:149`](crates/tertium-session/src/lib.rs#L149)
-3. Rust returns an error message for `AB` and an acceptance message for `ABC`. The host applies an A2UI `updateDataModel` message at `/status`. It does not replace the surface or write to `/reference`. The input and focus stay intact as the patch arrives. [`crates/tertium-cli/src/generate.rs:28`](crates/tertium-cli/src/generate.rs#L28), [`hosts/web/src/react/host.tsx:28`](hosts/web/src/react/host.tsx#L28)
+## Events, updates, and recovery
 
-## Show or hide a section
+The renderer resolves input into action arguments at the time of the action. It does not send each keystroke to Rust. The host puts actions, lifecycle events, and host results in one queue per session. The runtime checks the page, surface, and action source before a generated wrapper decodes the arguments. Async handlers can wait for host results without blocking input or other events. `ActionContext` copies committed values and publishes explicit patches. It does not lend mutable model state across an `await`.
 
-1. The screen selects `VisibilityContainer` through `@catalogId`. The Tertium catalog defines a `visible` Boolean binding and a `child` reference. The upstream Basic Catalog stays unchanged. [`catalogs/tertium/v1/catalog.json:6`](catalogs/tertium/v1/catalog.json#L6)
-2. A Rust action returns a patch to the bound Boolean. The React adapter applies the patch to the existing surface. It does not change the component tree. [`hosts/web/tests/generated-app.mjs:45`](hosts/web/tests/generated-app.mjs#L45), [`hosts/web/src/react/host.tsx:28`](hosts/web/src/react/host.tsx#L28)
-3. If the child holds focus, the React control moves focus to the app container. Then the control hides the section. The child stays mounted but takes no space and leaves the accessibility tree. If the section returns, it shows the previous value. [`hosts/web/src/react/visibility.tsx:14`](hosts/web/src/react/visibility.tsx#L14)
+A batch carries a session ID, sequence number, page-scoped patches, and typed host requests. The host applies patches together before it starts requests. It advances its sequence watermark after it hands off the entire batch, without waiting for results. Duplicate batches do not start requests again.
 
-The catalog definition is independent of React. Lit and Angular need their own compatible implementation. The current host does not register either renderer.
+On a sequence gap, the host pauses dispatch and reads a snapshot. The snapshot contains the current page identity, committed app values, and sequence. The host applies those values without overwriting live drafts or remounting surviving controls. The runtime interrupts requests from skipped batches that the host never started. Requests that already started can finish. The host advances the watermark to the snapshot sequence and resumes without replaying actions or requests.
 
-## Edit a screen in preview
+A session ID identifies the running app. Each page opening gets a new page instance ID. The screen and surface ID can stay the same. The runtime accepts a result only for the live session, the live page instance, and a matching pending request. Closing or reopening invalidates the old page before the host cancels obsolete work. Cancellation cannot reverse an operation that already completed.
 
-1. `ttm dev web` builds the initial WASM module and starts Vite on port `3000`. The CLI watches the app sources. The browser reads a checked screen copy from the generated Web project. [`crates/tertium-cli/src/main.rs:89`](crates/tertium-cli/src/main.rs#L89), [`crates/tertium-cli/src/generate.rs:246`](crates/tertium-cli/src/generate.rs#L246)
-2. A valid label edit can reuse the compiled Rust contract and handlers. The CLI publishes the new screen and Vite reloads the page without a WASM rebuild. The reload does not preserve the draft. [`crates/tertium-cli/src/main.rs:119`](crates/tertium-cli/src/main.rs#L119)
-3. If a screen edit fails its checks, the CLI publishes a diagnostic and keeps the last valid screen. If Rust changes, the CLI checks the contract again and rebuilds WASM after validation. Changes to the surface ID or action sources alone require a preview restart. [`crates/tertium-cli/src/main.rs:126`](crates/tertium-cli/src/main.rs#L126), [`crates/tertium-cli/src/generate.rs:294`](crates/tertium-cli/src/generate.rs#L294)
+## View lifecycle and local storage
+
+The host reads `document.visibilityState` at startup and listens for `visibilitychange`. It reports transitions without duplicates. Foreground return keeps the current page and draft. It does not rerun `load` or repeat actions. A recreated React view attaches to the same session and renderer model. The host does not restore focus after a remount.
+
+A browser reload opens a new session and page. The framework does not restore unsaved drafts or replay pending actions. The app decides which values to save and read back. The [approval list](samples/approval-list/README.md) explicitly saves one filter preference and reads it on startup.
+
+Rust controllers use `System::storage()` for typed `get`, `set`, and `remove` calls. The Web adapter uses `localStorage` under an app namespace on the current origin. The Rust calls are async, but browser storage access is synchronous on the main thread. An absent key is not an error, and removing an absent key succeeds. Invalid keys, JSON encoding or decoding errors, quota limits, and unavailable storage remain distinct. Browser data can disappear, and the store is not for secrets.
+
+## Rendering and preview
+
+The [validation form](samples/validation-form) returns a patch to `/status` without changing `/reference`. The [approval list](samples/approval-list) uses a timer fixture and a `ChildList` to show loading, populated, empty, and retry states. A refresh uses a copy of the filter from the action. Its result updates `/rows` and `/status`, not the current filter, focus, or selection.
+
+The [Tertium catalog](catalogs/tertium/v1/catalog.json) adds `VisibilityContainer` without changing the Basic Catalog. A patch changes its `visible` binding without replacing the surface. If the child holds focus, the [React control](hosts/web/src/react/visibility.tsx) moves focus to the app container before it hides the child. The child takes no space and leaves the accessibility tree. Its bound values remain in the model. Other renderers need their own compatible implementation.
+
+`ttm dev web` serves a checked screen on port `3000`. A valid label edit reloads the browser without rebuilding WASM. An invalid edit shows a diagnostic and keeps the last valid screen. Rust edits trigger another contract check and WASM build. Changes to the surface ID or action sources alone require a preview restart. A preview reload does not keep the live draft.
 
 ## Tests and limits
 
-The [generated app test](hosts/web/tests/generated-app.mjs#L39) creates an app outside the checkout. It exercises form actions, a bound list, and conditional sections in Chromium and Firefox. It also checks that Web preview accepts a label edit and rejects a bad binding without rebuilding WASM. The [separate offline check](scripts/check-a2ui.py#L20) checks upstream hashes and the Milestone 1 wire fixtures.
+The [Rust session tests](crates/tertium-session/tests/page_session.rs) cover ordering, recovery, and stale results. The [generated form test](hosts/web/tests/generated-app.mjs) covers typed actions, conditional sections, `ChildList`, and preview. The [approval list test](hosts/web/tests/approval-list.mjs) covers slow refresh, view recreation, recovery, and storage in Chromium and Firefox. The [offline check](scripts/check-a2ui.py) checks the upstream hashes and Milestone 1 wire fixtures. The manual screen-reader announcement check remains open.
 
-Android and iOS do not have Tertium hosts yet. Runtime navigation, asynchronous page loads, snapshots, and storage are not part of this implementation. See [renderer notes](docs/Renderer-Candidates.md) and the [development plan](docs/Plan.md#milestone-3-page-state-asynchronous-work-and-storage) for what remains open.
+Milestone 3 is a Web checkpoint. Android and iOS verification remains open. Runtime routing, sign-in, durable effect replay, and offline sync are outside this checkpoint. See the [renderer notes](docs/Renderer-Candidates.md) and the [development plan](docs/Plan.md#milestone-3-page-state-asynchronous-work-and-storage). The [v1 release criteria](docs/Tertium-Design.md#release-acceptance-criteria) stay unchanged.

@@ -45,6 +45,39 @@ impl WebAppSession {
         serde_json::to_string(&updates).map_err(|err| err.to_string())
     }
 
+    /// Provide the host's session ID before the first event.
+    pub fn set_session_id(&mut self, id: u32) -> Result<(), String> {
+        self.0.set_session_id(id).map_err(|err| err.to_string())
+    }
+
+    /// Export state without initiating work.
+    pub fn snapshot_json(&self) -> Result<String, String> {
+        let snapshot = self.0.snapshot().map_err(|err| err.to_string())?;
+        serde_json::to_string(&snapshot).map_err(|err| err.to_string())
+    }
+
+    /// Dispatch one ordered event without waiting for async work to finish.
+    pub fn dispatch_event_json(&mut self, json: &str) -> Result<String, String> {
+        let event = serde_json::from_str(json).map_err(|err| err.to_string())?;
+        let batch = self
+            .0
+            .dispatch_event(event)
+            .map_err(|err| err.to_string())?;
+        serde_json::to_string(&batch).map_err(|err| err.to_string())
+    }
+
+    /// Take a snapshot and interrupt requests from batches the host skipped.
+    pub fn recover_json(&mut self, watermark: u32) -> Result<String, String> {
+        let snapshot = self.0.recover(watermark).map_err(|err| err.to_string())?;
+        serde_json::to_string(&snapshot).map_err(|err| err.to_string())
+    }
+
+    /// Replace the index page within the session for lifecycle tests without a router.
+    pub fn reopen_json(&mut self) -> Result<String, String> {
+        let snapshot = self.0.reopen().map_err(|err| err.to_string())?;
+        serde_json::to_string(&snapshot).map_err(|err| err.to_string())
+    }
+
     /// Close the session, so later dispatches are refused.
     ///
     /// This does not free the WASM object. JS owns that lifetime and must call

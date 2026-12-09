@@ -106,13 +106,73 @@ Runtime navigation, protected-route handling, asynchronous page loads, general c
 
 Source guides: [Pages](user/pages.md), [App lifecycle](user/app-lifecycle.md), and [System API](user/system-api.md).
 
-1. Extend the session contract with snapshots, ordered update batches, and typed host requests. Define version checks, sequence recovery, and correlated results. Keep focus, selection, and drafts in the host. Do not replay effects during recovery.
-2. Seed model-backed pages from Rust and call `load` once per page instance. Render a bound list with `ChildList` on all three targets. Exercise loading, populated, empty, and retry states.
-3. Give sessions and page instances separate identities. Allow page requests to finish without blocking input. Patch only the changed data and discard late results for closed pages or sessions. Cancel obsolete work where possible.
-4. Normalize foreground and background signals across hosts. Keep the route and in-memory draft on foreground return or view recreation. Treat a process restart as a new session. Do not promise a final save callback or replay pending actions.
-5. Add typed key-value reads, writes, and deletes through host adapters. Distinguish missing data, invalid keys, encoding errors, quota limits, and unavailable storage. Leave cache, draft persistence, and recovery policy to the app.
+### Scope and target gates
 
-**Exit check:** A slow list refresh never replaces a newer draft. A late response cannot update a reopened page. Foreground return does not reload the page or repeat a submission. All targets pass storage tests for read, write, delete, restart, and failure.
+The first checkpoint is Web in Chromium and Firefox. One generated app opens a public index page. The user guides are drafts, not API commitments. Routing, sign-in, durable effect replay, and offline sync are outside this milestone.
+
+Native verification stays open. AndroidX rejected the pinned A2UI 1.0 wire protocol. iOS still needs a SwiftUI host and a Mac test. Keep both gaps in the [renderer notes](Renderer-Candidates.md). The Web checkpoint does not change the [v1 release criteria](Tertium-Design.md#release-acceptance-criteria).
+
+### 1. Session contract and recovery
+
+**Code and dependencies.** Extend `crates/tertium-session/src/lib.rs`, then `hosts/web/bridge/src/lib.rs` and `hosts/web/src/react/host.tsx`. Start from the Milestone 2 typed dispatch and keep the renderer independent of WASM bindings. Keep the session version separate from A2UI 1.0. Reject version mismatches before opening the surface. Storage is the only host capability in this checkpoint. It does not need a negotiation framework.
+
+One queue per session orders actions, lifecycle events, and request results. The runtime returns batches without synchronous callbacks into the host. A batch contains a session ID, a sequence number, page-scoped patches, and typed requests. Request IDs correlate results with pending requests. The wire format specifies tags, missing versus null fields, and lossless ID and sequence encodings. The checkpoint uses fixed queue limits and one timeout policy with typed errors.
+
+The host applies each contiguous batch as one UI transaction. It then hands all requests to the adapter before it advances the sequence watermark. Handoff does not wait for results or dispatch them back into Rust. An adapter start error becomes a queued result. The host ignores batches at or below the watermark. If the host cannot finish a handoff, it closes the session instead of retrying that batch.
+
+On a gap, the host pauses dispatch and takes a state-only snapshot with the current page ID, app-owned model values, and sequence. It applies those values in place, without overwriting live drafts or remounting surviving controls. The runtime interrupts pending requests with a batch sequence above the watermark and at or below the snapshot sequence. The host did not hand off those requests. Requests already handed off can finish. The host advances the watermark to the snapshot sequence and resumes dispatch without replaying requests.
+
+A snapshot never runs `load` or repeats an action. This prevents repeat starts in the live session. It does not guarantee exactly-once external operations or retry a write with an unknown outcome.
+
+**Tests.** Rust tests cover version rejection, batch order, snapshot state, and interrupted, duplicate, and wrong-type results. A browser test injects a gap and a duplicate through the Web adapter. It checks that a started request finishes once, a skipped request never starts, and recovery keeps the focused field and draft.
+
+### 2. Page instances and async handlers
+
+**Code and dependencies.** Build on step 1 in `tertium-session`, the `tertium` API, `tertium-macros`, `tertium-compiler/src/screen.rs`, and `tertium-cli/src/generate.rs`. Today the macro accepts synchronous `Updates`, and `PageModel` supplies a descriptor only. Generated Web wiring opens the index and registers handlers. Extend it to create a page instance and register its load hook. Keep existing synchronous actions and JSON-seeded forms working.
+
+Each app session has its own ID. Each page open allocates a new instance ID, even for the same route and A2UI surface ID. For a Rust-seeded page, generate the initial model from `Default` and `Serialize`. Check that its serialized shape matches the compiler descriptor. Reject competing JSON seed data for that page. Keep generated registration and the checked preview screen compatible. Release builds still use bundled screens.
+
+Rust runs `load` once after the page model and initial snapshot exist. The runtime starts the hook after the host attaches the initial view for that instance. Async actions and `load` use a typed page-scoped context. The context publishes explicit field updates without lending mutable model state across an `await`. The runtime accepts other events while a future waits. This checkpoint does not add a general task scheduler. The compiler keeps context and hook parameters out of the A2UI action payload.
+
+On page or session close, the runtime invalidates its identity before it cancels tasks and asks adapters to abort pending work where possible. It accepts a result only for a live session, the intended live page, and a pending request with the matching result type. The first valid terminal result consumes the request. Late task updates get the same page identity check. Cancellation cannot undo work that an adapter or server already completed.
+
+**Tests.** Rust tests drive a pending load, dispatch another action, and close and reopen the same startup page before the old load completes. Check fresh IDs, one load per instance, and no old patches. Add compiler tests for bad hook signatures, seed conflicts, and wrong action arguments. In the browser, use a test-only close and reopen of the startup page, not a router.
+
+### 3. Shared approval list
+
+**Code and dependencies.** After step 2, add one shared A2UI screen and Rust controller as a generated-build sample. Reuse the compiler's `ChildList` checks and the generated-app browser harness in `hosts/web/tests/generated-app.mjs`. Keep the Basic Catalog unchanged.
+
+An app-owned test service controls when the list completes and what it returns. The same sample exercises async Rust handlers, WASM, and React without a network dependency. Step 5 exercises the host-request path with storage. A reusable HTTP capability is outside this checkpoint and does not block routing or the optional HTTP server.
+
+The list shows loading, populated, empty, and retry states. Allow one list request per page at a time, but keep the filter editable. Each request uses the filter captured at its start. Its completion patches only `/rows` and `/status`. The host keeps input, focus, and selection outside that update.
+
+**Tests.** Rust tests check all four transitions, retry, one in-flight request, and patch paths. Browser tests hold a refresh, change the filter, and select part of the new text. Release the response and check the rows, field value, focus, and selection range. Check that the next refresh uses the new filter. Check the visible retry message and record a screen-reader check of its announcement separately.
+
+### 4. Foreground return and view recreation
+
+**Code and dependencies.** Build on steps 1 and 2 in `host.tsx` and the bootstrap in `tertium-cli/src/generate.rs`. Split view detach from session close and WASM `free()`. Keep the session and renderer model alive outside the React view. Use initial `document.visibilityState` and deduplicated `visibilitychange` transitions. Keep lifecycle events internal for this checkpoint.
+
+Foreground return keeps the current page and draft. It does not rerun `load`, repeat an action, or cancel all pending requests. A recreated view attaches to the same page and renderer model. There is no separate draft store or focus restoration after remount.
+
+A browser reload or discarded-tab restart opens a new session and page. The framework does not restore drafts, replay actions, or promise a final save callback.
+
+**Tests.** Rust tests check ordered lifecycle events and no automatic loads or requests on return. Browser tests exercise visibility transitions and view detach and reattach. Check the page identity, draft, and load and action counts. Reload and check for a new session and page without the unsaved draft.
+
+### 5. Typed key-value storage
+
+**Code and dependencies.** Use step 1 for typed host requests and step 2 for async controller calls. Add the Rust API in `tertium` and the Web adapter under `hosts/web/src/`. Include the adapter in generated builds. Offer async `get::<T>`, `set`, and `remove` with Serde JSON values. A missing key returns `Ok(None)`. Removing an absent key succeeds. Distinguish invalid keys, encode and decode errors, quota limits, and unavailable storage. A corrupt value is not missing data. A failed write leaves the current draft usable and does not report success.
+
+Use namespaced `localStorage` for small values. The generated host supplies a stable app namespace across reloads. Namespace migration is outside this checkpoint. This backend needs no database setup, but browser calls block the UI thread even though Rust awaits the result. Keep stored values small. Map browser quota and blocked-store errors to the typed API without a silent memory fallback. The browser can clear storage, and the API is not a secret store.
+
+The list example explicitly saves one filter preference and shows it after reload. The app reads this value from storage. The framework does not restore the unsaved draft. After deletion, the next reload shows the default preference.
+
+**Tests.** Rust tests use a fake host for typed round trips, missing values, validation, codec errors, and typed failures. Browser tests check real writes, reads, and deletes across reload on the same origin. Inject quota and unavailable-store failures at the Web adapter and check that both reach Rust without changing the current draft.
+
+### Exit checks
+
+**Web checkpoint.** Run the Rust and compiler tests and the generated app in Chromium and Firefox. Record the results for recovery without repeat effects, stale-result rejection, async list states, input preservation, lifecycle, and storage. Keep the generated form and preview tests as regressions.
+
+**Native verification remains open.** After the renderer gates clear, run the same shared example on Android and iOS without app-specific host edits. Check list rendering, lifecycle and view recreation, late results, and storage read, write, delete, restart, and failure. Record the evidence by target.
 
 ## Milestone 4: App shell, access checks, and links
 

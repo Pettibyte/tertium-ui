@@ -190,6 +190,78 @@ fn checks_recursive_action_literals_and_exact_payloads() {
 }
 
 #[test]
+fn rust_seed_matches_the_model_and_cannot_compete_with_json() {
+    let mut ui = surface(json!([{"id":"root", "component":"Text", "text":{"@path":"/name"}}]));
+    let mut contract = json!({
+        "model": {"name":"string", "rows":[{"count":"integer"}], "literal":{"@path":"string"}},
+        "seed": {"name":"Pending", "rows":[{"count":2}], "literal":{"@path":"stored data"}},
+        "actions": {},
+    });
+    let path = Path::new(PATH);
+    check_screen(path, &ui, &contract).unwrap();
+    ui["createSurface"]["dataModel"] = json!({});
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(
+        error.contains("dataModel conflicts with `seed = rust`"),
+        "{error}"
+    );
+    // JSON-only pages keep their original seed behavior.
+    let seed = contract.as_object_mut().unwrap().remove("seed").unwrap();
+    check_screen(path, &ui, &contract).unwrap();
+    ui["createSurface"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dataModel");
+    contract["seed"] = seed;
+    contract["seed"]["rows"][0]["count"] = json!(2.5);
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    for text in [
+        PATH,
+        "Rust seed",
+        "field \"rows\"",
+        "item 0",
+        "expected \"integer\"",
+    ] {
+        assert!(error.contains(text), "expected {text:?} in {error:?}");
+    }
+    contract["seed"]["rows"] = json!([]);
+    check_screen(path, &ui, &contract).unwrap();
+    contract["seed"]["unexpected"] = json!(true);
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(error.contains("unexpected field \"unexpected\""), "{error}");
+    contract["seedError"] = json!("example serializer error");
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(
+        error.contains("could not be serialized: example serializer error"),
+        "{error}"
+    );
+}
+
+#[test]
+fn async_context_and_load_hook_are_not_screen_arguments() {
+    let mut ui = surface(json!([
+        {"id":"root", "component":"Button", "child":"label", "action":{"event":{"name":"refresh", "context":{"filter":"pending"}}}},
+        {"id":"label", "component":"Text", "text":"Refresh"}
+    ]));
+    let contract = json!({"model":{}, "seed":{}, "actions":{"refresh":{"filter":"string"}}});
+    let path = Path::new(PATH);
+    check_screen(path, &ui, &contract).unwrap();
+    let event = "/createSurface/components/0/action/event";
+    ui.pointer_mut(event).unwrap()["context"]["ctx"] = json!({});
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(error.contains("unexpected field \"ctx\""), "{error}");
+    ui.pointer_mut(event).unwrap()["context"] = json!({"filter": false});
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(
+        error.contains("field \"filter\": expected \"string\""),
+        "{error}"
+    );
+    ui.pointer_mut(event).unwrap()["name"] = json!("load");
+    let error = check_screen(path, &ui, &contract).unwrap_err();
+    assert!(error.contains("unknown Rust action \"load\""), "{error}");
+}
+
+#[test]
 fn rejects_duplicate_action_sources() {
     let ui = surface(json!([
         {"id":"root", "component":"Row", "children":["one","two"]},

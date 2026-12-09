@@ -1,0 +1,32 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "approval_list",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      { "id": "root", "component": "Column", "children": ["title", "filter", "refresh", "save", "forget", "storage_status", "status", "rows"] },
+      { "id": "title", "component": "Text", "text": "Approval list" },
+      { "id": "filter", "component": "TextField", "label": "Filter", "value": { "@path": "/filter" } },
+      {
+        "id": "refresh",
+        "component": "Button",
+        "child": "refresh_label",
+        "action": { "event": { "name": "refresh", "context": { "filter": { "@path": "/filter" } } } }
+      },
+      { "id": "refresh_label", "component": "Text", "text": "Refresh" },
+      {
+        "id": "save",
+        "component": "Button",
+        "child": "save_label",
+        "action": { "event": { "name": "save_filter", "context": { "filter": { "@path": "/filter" } } } }
+      },
+      { "id": "save_label", "component": "Text", "text": "Save filter" },
+      { "id": "forget", "component": "Button", "child": "forget_label", "action": { "event": { "name": "forget_filter" } } },
+      { "id": "forget_label", "component": "Text", "text": "Forget saved filter" },
+      { "id": "storage_status", "component": "Text", "text": { "@path": "/storage_status" }, "@accessibility": { "live": "polite" } },
+      { "id": "status", "component": "Text", "text": { "@path": "/status" }, "@accessibility": { "live": "polite" } },
+      { "id": "rows", "component": "List", "children": { "path": "/rows", "componentId": "row" } },
+      { "id": "row", "component": "Text", "text": { "@path": "label" } }
+    ]
+  }
+}

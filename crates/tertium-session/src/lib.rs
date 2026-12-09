@@ -10,6 +10,12 @@
 //! this interface to WASM. See the app session contract in `docs/Plan.md`
 //! (Milestone 1) and the session boundary note in `docs/Multi-Language.md`.
 
+mod page;
+
+pub use page::{
+    Batch, Event, HostValue, Outcome, PageContext, RequestError, RequestKind, RequestTag, Snapshot,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, error::Error, fmt};
@@ -19,7 +25,7 @@ use std::{collections::HashMap, error::Error, fmt};
 ///
 /// This is not the A2UI wire version. The wire version lives in the surface
 /// message below and changes on a different schedule.
-pub const APP_SESSION_VERSION: u32 = 1;
+pub const APP_SESSION_VERSION: u32 = 2;
 
 /// One action from the host, as its renderer reported it.
 ///
@@ -66,6 +72,12 @@ pub enum SessionError {
     WrongSource,
     InvalidContext,
     DuplicateAction,
+    InvalidSeed,
+    InvalidPatch,
+    WrongPage,
+    WrongRequest,
+    Capacity,
+    InvalidSequence,
 }
 
 // One short sentence per variant: enough for a console, no stack detail.
@@ -79,6 +91,12 @@ impl fmt::Display for SessionError {
             Self::WrongSource => "Unexpected action source component",
             Self::InvalidContext => "Invalid action context",
             Self::DuplicateAction => "Duplicate action registration",
+            Self::InvalidSeed => "Invalid initial page model",
+            Self::InvalidPatch => "Invalid page model patch",
+            Self::WrongPage => "Event targets a closed page or session",
+            Self::WrongRequest => "Result does not match a pending request",
+            Self::Capacity => "Session capacity exceeded",
+            Self::InvalidSequence => "Invalid recovery sequence",
         })
     }
 }
@@ -103,6 +121,7 @@ pub struct TertiumAppSession {
     surface_json: &'static str,
     surface_id: &'static str,
     handlers: Option<HashMap<&'static str, (&'static str, Handler)>>,
+    page: page::Page,
 }
 
 impl TertiumAppSession {
@@ -123,6 +142,7 @@ impl TertiumAppSession {
             surface_json,
             surface_id,
             handlers: Some(HashMap::new()),
+            page: page::Page::new()?,
         })
     }
 
@@ -153,6 +173,9 @@ impl TertiumAppSession {
         mut handle: impl FnMut(T) -> Vec<(String, Value)> + 'static,
     ) -> Result<(), SessionError> {
         let handlers = self.handlers.as_mut().ok_or(SessionError::Closed)?;
+        if self.page.actions.contains_key(name) {
+            return Err(SessionError::DuplicateAction);
+        }
         let std::collections::hash_map::Entry::Vacant(entry) = handlers.entry(name) else {
             return Err(SessionError::DuplicateAction);
         };
@@ -203,6 +226,9 @@ impl TertiumAppSession {
     /// Later calls to [`Self::surface_json`] and [`Self::dispatch`] report
     /// [`SessionError::Closed`] and change nothing.
     pub fn close(&mut self) {
+        self.page.invalidate();
+        self.page.actions.clear();
+        self.page.load = None;
         self.handlers = None;
     }
 }

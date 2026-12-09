@@ -30,16 +30,85 @@
 //! impl Page {}
 //! ```
 //!
-//! Actions are synchronous associated functions with named, owned inputs:
+//! Set `seed = rust` to use the model's serialized `Default` instead of JSON
+//! `dataModel`. A `model` declaration on its own does not change the seed.
+//! Async handlers take an owned `ActionContext<Model>` and return `()`.
+//! The optional async `load` hook runs after the initial view attaches.
 //!
-//! ```compile_fail
-//! # use tertium::{PageAccess, Updates};
+//! ```
+//! use tertium::{ActionContext, PageAccess, PageModel, json, serde};
+//!
+//! #[derive(Default, PageModel, serde::Serialize)]
+//! #[serde(crate = "tertium::serde")]
+//! struct Model { status: String }
 //! struct Page;
-//! #[tertium::page(access = PageAccess::Public)]
+//!
+//! #[tertium::page(access = PageAccess::Public, model = Model, seed = rust)]
 //! impl Page {
-//!     async fn submit() -> Updates { vec![] }
+//!     async fn load(ctx: ActionContext<Model>) {
+//!         ctx.patch("/status", json!("Ready"));
+//!     }
+//!
+//!     async fn submit(ctx: ActionContext<Model>, message: String) {
+//!         ctx.patch("/status", json!(message));
+//!     }
 //! }
 //! ```
+//!
+//! The load hook cannot accept a payload:
+//!
+//! ```compile_fail
+//! # use tertium::{ActionContext, PageAccess, PageModel};
+//! # #[derive(PageModel)]
+//! # struct Model { status: String }
+//! # struct Page;
+//! #[tertium::page(access = PageAccess::Public, model = Model)]
+//! impl Page {
+//!     async fn load(ctx: ActionContext<Model>, message: String) {}
+//! }
+//! ```
+//!
+//! Async handlers cannot borrow the context or use another page's model:
+//!
+//! ```compile_fail
+//! # use tertium::{ActionContext, PageAccess, PageModel};
+//! # #[derive(PageModel)]
+//! # struct Model { status: String }
+//! # struct Page;
+//! #[tertium::page(access = PageAccess::Public, model = Model)]
+//! impl Page {
+//!     async fn submit(ctx: &ActionContext<Model>) {}
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! # use tertium::{ActionContext, PageAccess, PageModel};
+//! # #[derive(PageModel)]
+//! # struct Model { status: String }
+//! # struct Other;
+//! # struct Page;
+//! #[tertium::page(access = PageAccess::Public, model = Model)]
+//! impl Page {
+//!     async fn load(ctx: ActionContext<Other>) {}
+//! }
+//! ```
+//!
+//! Async updates go through the context, not the return value:
+//!
+//! ```compile_fail
+//! # use tertium::{ActionContext, PageAccess, PageModel, Updates};
+//! # #[derive(PageModel)]
+//! # struct Model { status: String }
+//! # struct Page;
+//! #[tertium::page(access = PageAccess::Public, model = Model)]
+//! impl Page {
+//!     async fn submit(ctx: ActionContext<Model>) -> Updates { vec![] }
+//! }
+//! ```
+
+mod context;
+
+pub use context::{ActionContext, RequestError, Storage, StorageError, System};
 
 /// Serde reexport for generated action payloads and app types.
 pub use serde;
@@ -62,7 +131,7 @@ pub enum PageAccess {
     Authenticated,
 }
 
-/// Ordered model updates returned by a synchronous action. Each entry is a
+/// Ordered model updates for an action or load hook. Each entry is a
 /// JSON Pointer in the current surface and its replacement value.
 pub type Updates = Vec<(String, Value)>;
 
@@ -102,8 +171,16 @@ impl<T: PageModel> PageModel for Vec<T> {
 /// Support for generated code. Not part of the app-facing API.
 #[doc(hidden)]
 pub mod __private {
-    use serde::de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+    use serde::{
+        Serialize,
+        de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer},
+    };
     use std::{fmt, marker::PhantomData};
+
+    /// Create the initial model for a Rust-seeded page.
+    pub fn rust_seed<T: Default + Serialize>() -> serde_json::Result<crate::Value> {
+        serde_json::to_value(T::default())
+    }
 
     /// Restricts a generated payload to a map. Serde structs alone also accept
     /// arrays as positional inputs, which are not part of the page contract.
