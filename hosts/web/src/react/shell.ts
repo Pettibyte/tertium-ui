@@ -32,7 +32,7 @@ export function mountShell(container: HTMLElement, options: ShellOptions, naviga
 
     const drawer = document.createElement('dialog');
     drawer.setAttribute('aria-label', 'Navigation');
-    drawer.style.cssText = 'margin:0; height:100%; max-height:100%; max-width:100%; box-sizing:border-box';
+    drawer.className = 'tertium-drawer';
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.textContent = 'Close navigation';

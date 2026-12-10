@@ -1,12 +1,11 @@
 /** Implementation of VisibilityContainer for the A2UI React renderer. */
-import { createComponentImplementation, type ReactCatalogComponent } from '@a2ui/react';
-import { Catalog } from '@a2ui/web_core';
+import { createComponentImplementation } from '@a2ui/react';
 import { componentId, dynamicBoolean } from '@a2ui/web_core/v1_0';
 import { useLayoutEffect, useRef } from 'react';
 import { z } from 'zod';
-import definition from '../../../../catalogs/tertium/v1/catalog.json';
 
-const visibility = createComponentImplementation({
+/** Keep the child mounted and move focus out before hiding it. */
+export const visibility = createComponentImplementation({
   name: 'VisibilityContainer',
   schema: z.object({ visible: dynamicBoolean(), child: componentId() }),
 }, ({ props, buildChild }) => {
@@ -23,8 +22,3 @@ const visibility = createComponentImplementation({
   }, [props.visible]);
   return <div ref={section}>{buildChild(props.child)}</div>;
 });
-
-/** Register alongside the upstream Basic Catalog, never in place of it. */
-export const tertiumCatalog = new Catalog<ReactCatalogComponent>(
-  definition.catalogId, '1.0', [visibility],
-);

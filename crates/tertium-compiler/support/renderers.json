@@ -1,0 +1,17 @@
+{
+  "web": {
+    "verified": true,
+    "renderer": "@a2ui/react",
+    "version": "0.17.0",
+    "catalogs": {
+      "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json": [
+        "Button", "CheckBox", "ChoicePicker", "Column", "List", "Row", "Text", "TextField"
+      ],
+      "https://tertium.dev/catalogs/tertium/v1/catalog.json": [
+        "DataGrid", "PerformancePlot", "VisibilityContainer"
+      ]
+    }
+  },
+  "android": { "verified": false, "renderer": "Compose", "version": null, "catalogs": {} },
+  "ios": { "verified": false, "renderer": "SwiftUI", "version": null, "catalogs": {} }
+}

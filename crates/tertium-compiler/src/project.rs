@@ -1,5 +1,10 @@
 //! Read app configuration and map paired source files to ordered URL patterns.
 
+use crate::{
+    controls::{self, ControlPackage, PackageInput},
+    schema::Schemas,
+    theme::Theme,
+};
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use serde::Deserialize;
 use std::{
@@ -30,6 +35,11 @@ pub struct Project {
     pub ios_bundle_id: Option<String>,
     /// Public HTTPS origin, if configured.
     pub link_origin: Option<String>,
+    /// Local control packages in manifest order.
+    pub controls: Vec<ControlPackage>,
+    /// Optional shell theme tokens.
+    pub theme: Option<Theme>,
+    pub(super) schemas: Option<Schemas>,
 }
 
 /// A paired screen and controller with its URL pattern.
@@ -80,6 +90,9 @@ struct Manifest {
     android: Option<Android>,
     ios: Option<Ios>,
     links: Option<Links>,
+    #[serde(default)]
+    controls: Vec<PackageInput>,
+    theme: Option<Theme>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +121,8 @@ pub fn discover(root: &Path) -> Result<Project, String> {
     let bytes = fs::read(&manifest_path).map_err(|e| at(&manifest_path, e))?;
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| at(&manifest_path, e))?;
     validate_manifest(&manifest).map_err(|e| at(&manifest_path, e))?;
+    let (controls, schemas) =
+        controls::resolve(&root, manifest.controls).map_err(|e| at(&manifest_path, e))?;
 
     let app = root.join("app");
     if !fs::symlink_metadata(&app)
@@ -193,6 +208,9 @@ pub fn discover(root: &Path) -> Result<Project, String> {
         android_application_id: manifest.android.map(|item| item.application_id),
         ios_bundle_id: manifest.ios.map(|item| item.bundle_id),
         link_origin: manifest.links.map(|item| item.origin),
+        controls,
+        theme: manifest.theme,
+        schemas,
     })
 }
 
@@ -201,6 +219,9 @@ fn at(path: &Path, message: impl std::fmt::Display) -> String {
 }
 
 fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
+    if let Some(theme) = &manifest.theme {
+        theme.validate()?;
+    }
     if manifest.name.trim().is_empty() {
         return Err("name must not be empty".into());
     }

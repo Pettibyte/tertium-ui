@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-use tertium_compiler::{Page, Project, check_screen, discover};
+use tertium_compiler::{Page, Project, check_project_screen, discover};
 
 fn main() {
     if let Err(error) = run() {
@@ -27,8 +27,8 @@ fn run() -> Result<(), String> {
         ["new", name] => generate::starter(&cwd, name),
         ["check"] | ["build", "web"] | ["dev", "web"] => {
             let dev = args[0] == "dev";
-            let initial = dev.then(|| source_snapshot(&cwd));
             let project = discover(&cwd)?;
+            let initial = dev.then(|| source_snapshot(&project));
             let contracts = generate::contracts(&cwd, &project)?;
             let screens = check(&project, &contracts)?;
             if args == ["check"] {
@@ -64,7 +64,7 @@ fn check(project: &Project, contracts: &[Value]) -> Result<Vec<Value>, String> {
         .pages
         .iter()
         .zip(contracts)
-        .map(|(page, contract)| read_screen(page, contract))
+        .map(|(page, contract)| read_screen(project, page, contract))
         .collect()
 }
 
@@ -109,12 +109,12 @@ fn validate_access(project: &Project, contracts: &[Value]) -> Result<(), String>
     Ok(())
 }
 
-fn read_screen(page: &Page, contract: &Value) -> Result<Value, String> {
+fn read_screen(project: &Project, page: &Page, contract: &Value) -> Result<Value, String> {
     let value = serde_json::from_slice(
         &fs::read(&page.screen).map_err(|e| format!("{}: {e}", page.screen.display()))?,
     )
     .map_err(|e| format!("{}: {e}", page.screen.display()))?;
-    check_screen(&page.screen, &value, contract)
+    check_project_screen(project, &page.screen, &value, contract)
         .map_err(|error| format!("route {}: {error}", page.route))?;
     Ok(value)
 }
@@ -137,6 +137,15 @@ fn preview(
         .map_err(|e| format!("npm: {e}"))?;
     let manifest = root.join("tertium.json");
     let initial_manifest = last.get(&manifest).cloned();
+    let catalog_paths: Vec<_> = project
+        .controls
+        .iter()
+        .map(|package| package.catalog_path.clone())
+        .collect();
+    let initial_catalogs: Vec<_> = catalog_paths
+        .iter()
+        .map(|path| last.get(path).cloned())
+        .collect();
     let mut published = generate::preview_screens(&project, &compiled);
     let mut needs_rebuild = false;
     let result = (|| loop {
@@ -148,12 +157,14 @@ fn preview(
             };
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
-        let next = source_snapshot(root);
+        let next = source_snapshot(&project);
         if next == last {
             continue;
         }
         let is_rust_input = |path: &&PathBuf| {
-            **path != manifest && !path.to_str().is_some_and(|name| name.ends_with(".t.json"))
+            **path != manifest
+                && !catalog_paths.contains(path)
+                && !path.to_str().is_some_and(|name| name.ends_with(".t.json"))
         };
         needs_rebuild |= next
             .iter()
@@ -163,6 +174,13 @@ fn preview(
         let refresh = (|| {
             if last.get(&manifest) != initial_manifest.as_ref() {
                 return Err("tertium.json changed. Restart preview".into());
+            }
+            if catalog_paths
+                .iter()
+                .map(|path| last.get(path))
+                .ne(initial_catalogs.iter().map(Option::as_ref))
+            {
+                return Err("Control catalog changed. Restart preview".into());
             }
             let candidate = discover(root)?;
             if candidate
@@ -185,7 +203,9 @@ fn preview(
             } else {
                 let screens = check(&project, &contracts)?;
                 for ((bundle, screen), page) in compiled.iter().zip(&screens).zip(&project.pages) {
-                    if generate::wire_signature(bundle) != generate::wire_signature(screen) {
+                    if generate::wire_signature(&project, page, bundle)?
+                        != generate::wire_signature(&project, page, screen)?
+                    {
                         return Err(format!(
                             "{}: action sources or surface ID changed for {}. Restart preview",
                             page.screen.display(),
@@ -215,7 +235,8 @@ fn page_key(page: &Page) -> (&str, &Path, &Path) {
 type SourceSnapshot = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 
 // Watch app inputs only. Generated files would trigger another refresh on each write.
-fn source_snapshot(root: &Path) -> SourceSnapshot {
+fn source_snapshot(project: &Project) -> SourceSnapshot {
+    let root = &project.root;
     fn collect(path: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
         let Ok(list) = fs::read_dir(path) else {
             return;
@@ -236,8 +257,12 @@ fn source_snapshot(root: &Path) -> SourceSnapshot {
     let mut files = Default::default();
     collect(&root.join("app"), &mut files);
     collect(&root.join("src"), &mut files);
-    for name in ["Cargo.toml", "tertium.json"] {
-        let path = root.join(name);
+    let app_files = [root.join("Cargo.toml"), root.join("tertium.json")];
+    let catalog_files = project
+        .controls
+        .iter()
+        .map(|package| package.catalog_path.clone());
+    for path in app_files.into_iter().chain(catalog_files) {
         if let Ok(bytes) = fs::read(&path) {
             files.insert(path, bytes);
         }

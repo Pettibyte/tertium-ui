@@ -1,0 +1,18 @@
+/* Generated values for the shared Web stylesheet. */
+{% if theme.textScale is defined and theme.textScale is not none %}
+.tertium-web { --tertium-text-scale: {{ theme.textScale }}; }
+{% endif %}
+{% for mode in ['light', 'dark'] %}{% if theme[mode] is defined and theme[mode] is not none %}
+.tertium-web[data-tertium-mode='{{ mode }}'] {
+  --a2ui-color-primary: {{ theme[mode].primary }};
+  --a2ui-color-on-primary: {{ theme[mode].onPrimary }};
+  --a2ui-color-primary-hover: var(--a2ui-color-primary);
+}
+@media (prefers-color-scheme: {{ mode }}) {
+  .tertium-web[data-tertium-mode='system'] {
+    --a2ui-color-primary: {{ theme[mode].primary }};
+    --a2ui-color-on-primary: {{ theme[mode].onPrimary }};
+    --a2ui-color-primary-hover: var(--a2ui-color-primary);
+  }
+}
+{% endif %}{% endfor %}

@@ -1,7 +1,7 @@
 /** Exercise the generated project outside the framework checkout. */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, firefox } from '@playwright/test';
@@ -38,9 +38,38 @@ async function inBrowser(engine, test) {
 
 try {
   run(scratch, 'new', 'example');
+  const customCatalog = 'https://example.test/catalogs/external/v1.json';
+  await mkdir(join(app, 'controls'));
+  await writeFile(join(app, 'tertium.json'), JSON.stringify({
+    name: 'example', targets: ['web'], controls: [{ catalog: 'controls/catalog.json', components: {
+      AppButton: { implementations: { web: 'controls/external.tsx' }, bindings: { label: 'string' } },
+    } }],
+  }));
+  await writeFile(join(app, 'controls/catalog.json'), JSON.stringify({
+    $schema: 'https://json-schema.org/draft/2020-12/schema', $id: customCatalog,
+    catalogId: customCatalog, protocolVersion: '1.0', components: { AppButton: {
+      type: 'object', properties: { component: { const: 'AppButton' }, label: {
+        $ref: 'common_types.json#/$defs/DynamicString',
+      }, action: { $ref: 'common_types.json#/$defs/Action' } }, required: ['component', 'label', 'action'],
+    } }, $defs: { anyComponent: { $ref: '#/components/AppButton' }, anyFunction: { not: {} } },
+  }));
+  await writeFile(join(app, 'controls/name.ts'), 'export const componentName = "AppButton";\n');
+  await writeFile(join(app, 'controls/external.tsx'), `
+    import { createComponentImplementation } from '@a2ui/react';
+    import { dynamicString, ActionSchema } from '@a2ui/web_core/v1_0';
+    import { z } from 'zod';
+    import { componentName } from './name';
+    export default createComponentImplementation({
+      name: componentName, schema: z.object({ label: dynamicString(), action: ActionSchema }),
+    }, ({ props }) => <button type="button" onClick={() => void props.action()}>{props.label}</button>);
+  `);
   const screen = JSON.parse(await readFile(screenPath, 'utf8'));
   const { components, dataModel } = screen.createSurface;
-  components[0].children.push('business', 'personal', 'section', 'rows', 'submit_mode');
+  components[0].children.push('business', 'personal', 'section', 'rows', 'submit_mode', 'app_button');
+  components.push({ id: 'app_button', component: 'AppButton', '@catalogId': customCatalog,
+    label: { '@path': '/external_label' },
+    action: { event: { name: 'external_check', context: { reference: { '@path': '/reference' } } } },
+  });
   const button = (name, label) => [
     { id: name, component: 'Button', child: `${name}_label`, action: { event: {name} } },
     { id: `${name}_label`, component: 'Text', text: label },
@@ -55,12 +84,15 @@ try {
     } } },
     { id: 'submit_mode_label', component: 'Text', text: 'Save mode' },
   );
-  Object.assign(dataModel, { business: false, tax: '', rows: [{ label: 'Bound list row' }] });
+  Object.assign(dataModel, { business: false, tax: '', external_label: 'Run external check', rows: [{ label: 'Bound list row' }] });
   const controllerPath = join(app, 'app/index.t.rs');
   const controller = (await readFile(controllerPath, 'utf8'))
-    .replace('struct Form {', 'struct Form { business: bool, tax: String, rows: Vec<Row>,')
+    .replace('struct Form {', 'struct Form { business: bool, tax: String, external_label: String, rows: Vec<Row>,')
     .replace('struct ValidationForm;', '#[derive(tertium::PageModel)]\nstruct Row { label: String }\nstruct ValidationForm;')
     .replace('impl ValidationForm {', `impl ValidationForm {
+        fn external_check(reference: String) -> Updates {
+            vec![("/status".into(), json!(format!("External check: {reference}")))]
+        }
         fn business() -> Updates { vec![("/business".into(), json!(true))] }
         fn personal() -> Updates { vec![("/business".into(), json!(false))] }
         fn submit_mode(business: bool, tax: String) -> Updates {
@@ -83,6 +115,8 @@ try {
       await reference.press('C');
       await page.getByRole('button', {name: 'Check code'}).click();
       await page.getByText('Code accepted.').waitFor();
+      await page.getByRole('button', {name: 'Run external check'}).click();
+      await page.getByText('External check: ABC').waitFor();
       await page.getByText('Bound list row').waitFor();
       await page.getByRole('button', {name: 'Business'}).click();
       const tax = page.getByRole('textbox', {name: 'Tax ID'});
@@ -113,6 +147,7 @@ try {
     const initialWasm = (await stat(wasm)).mtimeMs;
     await page.goto(dev);
     await page.getByRole('textbox', {name: 'Reference code'}).waitFor();
+    await page.getByRole('button', {name: 'Run external check'}).waitFor();
     const source = JSON.stringify(screen);
     await writeFile(screenPath, source.replace('Reference code', 'Updated label'));
     await page.getByRole('textbox', {name: 'Updated label'}).waitFor();

@@ -1,12 +1,12 @@
 /** Adapts the Tertium app session to the upstream React renderer. */
 import { A2uiSurface, type ReactCatalogComponent } from '@a2ui/react';
-import { batchWrite, DataModel, MessageProcessor, type ActionPayload, type SurfaceModel } from '@a2ui/web_core';
-import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
+import { batchWrite, DataModel, MessageProcessor, type ActionPayload, type Catalog, type SurfaceModel } from '@a2ui/web_core';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { startRequest, type HostRequest, type Outcome } from '../requests.ts';
 import { mountShell, type HistoryMode, type ShellOptions } from './shell.ts';
-import { tertiumCatalog } from './visibility.tsx';
+import { builtInCatalogs } from './catalogs.ts';
+import { mountTheme, type ThemeOptions } from './theme.ts';
 
 /** Version the Web adapter requests when it opens an app session. */
 export const APP_SESSION_VERSION = 3;
@@ -82,6 +82,9 @@ function childPath(path: string, key: string): string {
   return `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 }
 
+/** Runtime catalogs and theme settings from the generated Web entry point. */
+export type WebOptions = { catalogs?: Catalog<ReactCatalogComponent>[]; theme?: ThemeOptions };
+
 /** Mount a session. Preview uses checked screens; namespace enables storage. Pass shell options for a routed session. */
 export function mountApp(
   container: HTMLElement,
@@ -89,6 +92,7 @@ export function mountApp(
   previewScreen?: string | Readonly<Record<string, string>>,
   namespace?: string,
   shellOptions?: ShellOptions,
+  { catalogs = builtInCatalogs, theme }: WebOptions = {},
 ): MountedApp {
   const document = container.ownerDocument;
   type Processor = MessageProcessor<ReactCatalogComponent>;
@@ -98,6 +102,7 @@ export function mountApp(
   let baseline: DataModel;
   let root: Root | undefined;
   let shell: ReturnType<typeof mountShell> | undefined;
+  let unmountTheme: (() => void) | undefined;
   let sessionId: number | undefined;
   // Rust tags pre-page startup requests with zero.
   let pageInstanceId: number | undefined = 0;
@@ -155,7 +160,7 @@ export function mountApp(
     pageInstanceId = snapshot.pageInstanceId;
     watermark = snapshot.sequence;
     const page = pageInstanceId;
-    processor = new MessageProcessor<ReactCatalogComponent>([basicCatalog, tertiumCatalog], (action) => {
+    processor = new MessageProcessor<ReactCatalogComponent>(catalogs, (action) => {
       const { name, surfaceId, sourceComponentId, context } = action;
       enqueue({ kind: 'action', pageInstanceId: page, name, surfaceId, sourceComponentId, context });
     });
@@ -210,6 +215,7 @@ export function mountApp(
         throw new Error('Invalid Tertium recovery snapshot');
       }
       applySnapshotModel(snapshot, true);
+      syncLanguage();
       watermark = snapshot.sequence;
       // The runtime interrupts skipped requests. Poll their futures before dispatch resumes.
       enqueue({ kind: 'tick' }, true);
@@ -227,6 +233,7 @@ export function mountApp(
         write(update.path, update.value);
       }
     });
+    if (batch.updates.length > 0) syncLanguage();
     if (closed) return;
     for (const request of batch.requests) {
       if (request.pageInstanceId === pageInstanceId) handOff(request, batch.sessionId);
@@ -305,6 +312,19 @@ export function mountApp(
     renderView();
   }
 
+  function syncLanguage() {
+    const page = (shell?.outlet ?? container).querySelector<HTMLElement>('[data-tertium-app]');
+    if (!page || !processor) return;
+    // The app commits the content language. Do not keep a second locale in the host.
+    const tag = baseline.get('/languageTag');
+    let language: string | undefined;
+    if (typeof tag === 'string') {
+      try { [language] = Intl.getCanonicalLocales(tag); } catch { /* Inherit the document language. */ }
+    }
+    if (language) page.lang = language;
+    else page.removeAttribute('lang');
+  }
+
   function renderView(enteringRoute = false) {
     if (root || !processor || pageInstanceId === undefined) return;
     const outlet = shell?.outlet ?? container;
@@ -312,6 +332,7 @@ export function mountApp(
     root = view;
     // The attached event can start load. Commit the initial view before queuing it.
     flushSync(() => view.render(<div data-tertium-app tabIndex={-1}><A2uiSurface surface={surface} /></div>));
+    syncLanguage();
     // A queued navigation must not overtake attachment of the newly committed route.
     enqueue({ kind: 'attached', pageInstanceId }, enteringRoute);
     if (enteringRoute) outlet.querySelector<HTMLElement>('[data-tertium-app]')?.focus();
@@ -368,12 +389,14 @@ export function mountApp(
         clearPage();
       } finally {
         shell?.dispose();
+        unmountTheme?.();
         session.free();
       }
     }
   }
 
   try {
+    unmountTheme = mountTheme(container, theme);
     // WASM restarts on reload, so use a browser-generated ID instead of its reset counter.
     if (session.set_session_id) {
       sessionId = crypto.getRandomValues(new Uint32Array(1))[0];

@@ -1,8 +1,9 @@
 //! Exercise manifest parsing and route discovery on temporary app layouts.
 
+use serde_json::json;
 use std::{fs, path::Path};
 use tempfile::{TempDir, tempdir};
-use tertium_compiler::discover;
+use tertium_compiler::{ThemeDensity, ThemeMode, discover, renderer_support};
 
 fn app(manifest: &str) -> TempDir {
     let dir = tempdir().unwrap();
@@ -23,6 +24,133 @@ fn pair(dir: &Path, stem: &str) {
 }
 
 const WEB: &str = r#"{"name":"Test","targets":["web"]}"#;
+
+const LOCAL: &str = "https://app.test/catalog.json";
+
+fn control_app(controls: &str) -> TempDir {
+    let dir = app(&format!(
+        r#"{{"name":"Test","targets":["web"],"controls":{controls}}}"#
+    ));
+    pair(dir.path(), "index");
+    let catalog = json!({"$id":LOCAL,"catalogId":LOCAL,"protocolVersion":"1.0", "components":{
+        "Badge":{"type":"object", "properties":{"component":{"const":"Badge"}}}
+    }});
+    fs::write(dir.path().join("catalog.json"), catalog.to_string()).unwrap();
+    fs::write(dir.path().join("badge.tsx"), "").unwrap();
+    dir
+}
+
+#[test]
+fn resolves_explicit_local_packages_and_publishes_renderer_status() {
+    let dir = control_app(
+        r#"[{"catalog":"catalog.json","components":{"Badge":{"implementations":{"web":"badge.tsx"},"bindings":{"color":"string"}}}}]"#,
+    );
+    let project = discover(dir.path()).unwrap();
+    let package = &project.controls[0];
+    assert_eq!(package.catalog_id, LOCAL);
+    assert_eq!(package.catalog_path, project.root.join("catalog.json"));
+    assert_eq!(
+        package.components["Badge"].implementations["web"],
+        project.root.join("badge.tsx")
+    );
+    assert_eq!(package.components["Badge"].bindings["color"], "string");
+    let support = renderer_support();
+    assert!(support["web"].verified);
+    assert!(!support["android"].verified);
+    assert!(!support["ios"].verified);
+}
+
+#[test]
+fn rejects_duplicate_unknown_and_invalid_control_mappings() {
+    for (controls, expected) in [
+        (
+            r#"[{"catalog":"catalog.json","components":{}},{"catalog":"catalog.json","components":{}}]"#,
+            "duplicate catalog",
+        ),
+        (
+            r#"[{"catalog":"catalog.json","components":{"Badge":{"implementations":{}},"Badge":{"implementations":{}}}}]"#,
+            "duplicate registration key",
+        ),
+        (
+            r#"[{"catalog":"catalog.json","components":{"Other":{"implementations":{}}}}]"#,
+            "unknown registration",
+        ),
+        (
+            r#"[{"catalog":"catalog.json","components":{"Badge":{"implementations":{"flutter":"badge.tsx"}}}}]"#,
+            "unknown target",
+        ),
+        (
+            r#"[{"catalog":"catalog.json","components":{"Badge":{"implementations":{"web":"/badge.tsx"}}}}]"#,
+            "project-relative",
+        ),
+        (
+            r#"[{"catalog":"catalog.json","components":{"Badge":{"implementations":{},"bindings":{"color":"css"}}}}]"#,
+            "invalid type descriptor",
+        ),
+    ] {
+        let dir = control_app(controls);
+        let error = discover(dir.path()).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_catalog_path_through_a_symlink_outside_project() {
+    let dir = control_app(r#"[{"catalog":"outside.json","components":{}}]"#);
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("outside.json")).unwrap();
+    let error = discover(dir.path()).unwrap_err();
+    assert!(
+        error.contains("expected a file inside the project"),
+        "{error}"
+    );
+}
+
+#[test]
+fn parses_theme_without_inserting_default_tokens() {
+    let default = app(WEB);
+    pair(default.path(), "index");
+    let project = discover(default.path()).unwrap();
+    assert!(project.controls.is_empty());
+    assert!(project.theme.is_none());
+
+    let tokens = json!({"mode":"system", "dark":{"primary":"#FFFFFF", "onPrimary":"#000000"}, "textScale":1.5, "density":"compact"});
+    let themed = app(&json!({"name":"Test", "targets":["web"], "theme":tokens}).to_string());
+    pair(themed.path(), "index");
+    let theme = discover(themed.path()).unwrap().theme.unwrap();
+    assert_eq!(theme.mode, Some(ThemeMode::System));
+    assert_eq!(theme.density, Some(ThemeDensity::Compact));
+    assert!(theme.light.is_none());
+    assert_eq!(serde_json::to_value(theme).unwrap(), tokens);
+}
+
+#[test]
+fn rejects_invalid_theme_tokens() {
+    for (theme, expected) in [
+        (json!({"mode":"auto"}), "auto"),
+        (json!({"density":"tight"}), "tight"),
+        (json!({"light":{"primary":"#123456"}}), "onPrimary"),
+        (
+            json!({"dark":{"primary":"red", "onPrimary":"#FFFFFF"}}),
+            "#RRGGBB",
+        ),
+        (
+            json!({"dark":{"primary":"#888888", "onPrimary":"#999999"}}),
+            "4.5:1 contrast",
+        ),
+        (json!({"textScale":0}), "positive"),
+        (json!({"textScale":-1}), "positive"),
+    ] {
+        let dir = app(&json!({"name":"Test", "targets":["web"], "theme":theme}).to_string());
+        pair(dir.path(), "index");
+        let error = discover(dir.path()).unwrap_err();
+        assert!(
+            error.contains("tertium.json") && error.contains(expected),
+            "{error}"
+        );
+    }
+}
 
 #[test]
 fn builds_ordered_absolute_routes() {

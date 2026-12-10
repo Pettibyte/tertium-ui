@@ -1,0 +1,151 @@
+/* Shared Web tokens, shell layout, and catalog styles. App palettes only override tokens. */
+.tertium-web {
+  color-scheme: light dark;
+  --tertium-surface: Canvas;
+  --tertium-ink: CanvasText;
+  --tertium-border: light-dark(#b1bac8, #566274);
+  --tertium-panel: light-dark(#f5f7fb, #222932);
+  --tertium-plot: light-dark(#184b8d, #9dc8ff);
+  --tertium-gap: 1rem;
+  --tertium-target: max(44px, 2.75rem);
+  --a2ui-font-size: calc(1rem * var(--tertium-text-scale, 1));
+  --a2ui-font-size-m: var(--a2ui-font-size);
+  --a2ui-font-size-s: calc(var(--a2ui-font-size-m) / 1.2);
+  --a2ui-font-size-xs: calc(var(--a2ui-font-size-s) / 1.2);
+  --a2ui-font-size-l: calc(var(--a2ui-font-size-m) * 1.2);
+  --a2ui-font-size-xl: calc(var(--a2ui-font-size-l) * 1.2);
+  --a2ui-font-size-2xl: calc(var(--a2ui-font-size-xl) * 1.2);
+  --a2ui-spacing-m: var(--a2ui-grid-base, 0.5rem);
+  --a2ui-spacing-s: calc(var(--a2ui-spacing-m) / 2);
+  --a2ui-spacing-xs: calc(var(--a2ui-spacing-s) / 2);
+  --a2ui-spacing-l: calc(var(--a2ui-spacing-m) * 2);
+  --a2ui-spacing-xl: calc(var(--a2ui-spacing-l) * 2);
+  --a2ui-button-padding: max(0.625rem, calc((44px - 1em) / 2)) 1rem;
+  background: var(--tertium-surface);
+  color: var(--tertium-ink);
+  font: var(--a2ui-font-size) / 1.5 system-ui, sans-serif;
+}
+
+.tertium-web[data-tertium-mode='light'] { color-scheme: light; }
+.tertium-web[data-tertium-mode='dark'] { color-scheme: dark; }
+.tertium-web[data-tertium-density='compact'] {
+  --tertium-gap: 0.625rem;
+  --a2ui-grid-base: 0.375rem;
+}
+
+.tertium-web :where([data-tertium-shell], [data-tertium-app]) {
+  min-inline-size: 0;
+}
+
+.tertium-web [data-tertium-shell] {
+  box-sizing: border-box;
+  max-inline-size: 70rem;
+  margin-inline: auto;
+  padding: var(--tertium-gap);
+}
+
+.tertium-web .tertium-drawer {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--tertium-gap);
+  block-size: 100%;
+  max-block-size: 100%;
+  max-inline-size: 100%;
+}
+
+.tertium-web :where(.tertium-drawer a, [data-tertium-shell] > button, .tertium-drawer button, .tertium-data-grid__action) {
+  box-sizing: border-box;
+  min-block-size: var(--tertium-target);
+  min-inline-size: var(--tertium-target);
+  max-inline-size: 100%;
+  padding-inline: 0.75rem;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.tertium-web .tertium-drawer a {
+  display: flex;
+  align-items: center;
+}
+
+.tertium-web :focus-visible {
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+
+.tertium-web .tertium-data-grid {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.tertium-web .tertium-data-grid__title {
+  padding-block: 0.25rem;
+  text-align: start;
+  font-weight: 700;
+}
+
+.tertium-web .tertium-data-grid__table {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+.tertium-web .tertium-data-grid__table :is(th, td) {
+  border-block-end: 1px solid var(--tertium-border);
+  padding: var(--tertium-gap);
+  text-align: start;
+  vertical-align: top;
+}
+
+.tertium-web .tertium-data-grid__table thead,
+.tertium-web .tertium-data-grid__card {
+  background: var(--tertium-panel);
+}
+
+.tertium-web .tertium-data-grid__cards {
+  display: grid;
+  gap: var(--tertium-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tertium-web .tertium-data-grid__card {
+  border: 1px solid var(--tertium-border);
+  border-radius: 0.5rem;
+  padding: var(--tertium-gap);
+}
+
+.tertium-web .tertium-data-grid__row-label { font-weight: 700; }
+.tertium-web .tertium-data-grid__summary { margin: 0.5rem 0; }
+.tertium-web .tertium-data-grid__summary dd { margin: 0 0 0.25rem; }
+
+.tertium-web .tertium-data-grid__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tertium-web .tertium-performance-plot {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 12rem;
+  background: var(--tertium-panel);
+  border-radius: 0.5rem;
+}
+
+.tertium-web .tertium-performance-plot__line {
+  fill: none;
+  stroke: var(--tertium-plot);
+  stroke-width: 3px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.tertium-web .tertium-performance-plot__point { fill: var(--tertium-plot); }
+
+@media (forced-colors: active) {
+  .tertium-web { --tertium-plot: CanvasText; --tertium-border: CanvasText; }
+}

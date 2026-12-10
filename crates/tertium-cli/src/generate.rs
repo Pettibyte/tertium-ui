@@ -7,12 +7,12 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-use tertium_compiler::{Page, Project};
+use tertium_compiler::{Page, Project, action_sources, renderer_support};
 
 // The installed development CLI still needs the checkout it was built from.
 const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -132,7 +132,9 @@ fn app_rust(generated: &Path, project: &Project, checked: Option<&[Value]>) -> R
             crate::startup(storage)
         }
     });
-    let web = checked.map(|screens| web_registry(project, &module_names, screens));
+    let web = checked
+        .map(|screens| web_registry(project, &module_names, screens))
+        .transpose()?;
     write(
         &generated.join("pages.rs"),
         &quote! {
@@ -230,13 +232,14 @@ fn web_registry(
     project: &Project,
     modules: &[proc_macro2::Ident],
     screens: &[Value],
-) -> TokenStream {
+) -> Result<TokenStream, String> {
     let specs = project.pages.iter().zip(modules).zip(screens).map(|((page, module), screen)| {
         let pattern = &page.route;
         let surface_json = screen.to_string();
         let surface_id = surface_id(screen);
-        let sources = wiring(screen).into_iter().map(|(action, source)| quote! { (#action, #source) });
-        quote! {
+        let sources = action_sources(project, &page.screen, screen)?
+            .into_iter().map(|(action, source)| quote! { (#action, #source) });
+        Ok(quote! {
             tertium::RouteSpec {
                 pattern: #pattern,
                 sign_in: #module::__TERTIUM_SIGN_IN,
@@ -245,14 +248,14 @@ fn web_registry(
                 surface_json: #surface_json,
                 configure: |session, route| #module::__tertium_configure_route(session, &[#(#sources),*], route),
             }
-        }
-    });
+        })
+    }).collect::<Result<Vec<_>, String>>()?;
     let saved = if project.startup {
         quote! { Some(|ctx| Box::pin(__tertium_startup(tertium::Storage::__from_page(ctx)))) }
     } else {
         quote! { None }
     };
-    quote! {
+    Ok(quote! {
         #[cfg(target_arch = "wasm32")]
         #[wasm_bindgen::prelude::wasm_bindgen]
         pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {
@@ -260,12 +263,19 @@ fn web_registry(
             tertium::TertiumAppSession::open_routed(version, ROUTES, #saved)
                 .map(Into::into).map_err(|e| e.to_string())
         }
-    }
+    })
 }
 
 /// Identify the compiled wiring a screen edit must preserve.
-pub(super) fn wire_signature(surface: &Value) -> (&str, Vec<(String, String)>) {
-    (surface_id(surface), wiring(surface))
+pub(super) fn wire_signature<'a>(
+    project: &Project,
+    page: &Page,
+    surface: &'a Value,
+) -> Result<(&'a str, BTreeMap<String, String>), String> {
+    Ok((
+        surface_id(surface),
+        action_sources(project, &page.screen, surface)?,
+    ))
 }
 
 fn surface_id(surface: &Value) -> &str {
@@ -274,20 +284,32 @@ fn surface_id(surface: &Value) -> &str {
         .unwrap_or_default()
 }
 
-fn wiring(surface: &Value) -> Vec<(String, String)> {
-    let mut entries = Vec::new();
-    if let Some(components) = surface["createSurface"]["components"].as_array() {
-        for component in components {
-            if let (Some(name), Some(source)) = (
-                component["action"]["event"]["name"].as_str(),
-                component["id"].as_str(),
-            ) {
-                entries.push((name.to_owned(), source.to_owned()));
-            }
+// The generated Vite root is .tertium/hosts/web. Use the original modules so
+// relative imports within an app control do not require a second package layout.
+fn web_packages(project: &Project) -> Result<Vec<Value>, String> {
+    let mut packages = Vec::new();
+    let mut index = 0;
+    for package in &project.controls {
+        let mut components = Vec::new();
+        for (name, control) in &package.components {
+            let Some(path) = control.implementations.get("web") else {
+                continue;
+            };
+            let relative = path
+                .strip_prefix(&project.root)
+                .map_err(|e| e.to_string())?;
+            components.push(json!({
+                "name": js_literal(name)?,
+                "module": js_literal(&Path::new("../../..").join(relative))?,
+                "symbol": format!("control_{index}"),
+            }));
+            index += 1;
+        }
+        if !components.is_empty() {
+            packages.push(json!({"id":js_literal(&package.catalog_id)?, "components":components}));
         }
     }
-    entries.sort_unstable();
-    entries
+    Ok(packages)
 }
 
 /// Generate a Vite project and prepare WASM and npm dependencies.
@@ -305,8 +327,13 @@ pub(super) fn web(
         "hosts/web/package.json",
         "hosts/web/package-lock.json",
         "hosts/web/src/react/host.tsx",
+        "hosts/web/src/react/catalogs.ts",
         "hosts/web/src/react/visibility.tsx",
+        "hosts/web/src/react/data-grid.tsx",
+        "hosts/web/src/react/performance-plot.tsx",
         "hosts/web/src/react/shell.ts",
+        "hosts/web/src/react/theme.ts",
+        "hosts/web/src/react/tertium.css",
         "hosts/web/src/requests.ts",
         "catalogs/tertium/v1/catalog.json",
     ] {
@@ -320,23 +347,58 @@ pub(super) fn web(
         &web.join("index.html"),
         include_str!("../templates/web/index.html"),
     )?;
-    render(
-        &web.join("vite.config.mjs"),
-        include_str!("../templates/web/vite.config.mjs.j2"),
-        context! { out => js_literal(&root.join("dist/web"))? },
-    )?;
+    web_entries(&web, project, dev)?;
     if dev {
         preview_files(&web, &preview_screens(project, screens), "")?;
     }
-    // The app name scopes storage keys on a shared origin.
-    render(
-        &web.join("app.ts"),
-        include_str!("../templates/web/app.ts.j2"),
-        context! { dev, namespace => js_literal(&project.name)?, drawer => js_literal(&project.drawer)? },
-    )?;
     wasm(root, &web, project, screens)?;
     command(&web, "npm", &["ci", "--no-audit", "--no-fund"])?;
     Ok(web)
+}
+
+fn web_entries(web: &Path, project: &Project, dev: bool) -> Result<(), String> {
+    let generated_catalogs = project.root.join(".tertium/catalogs");
+    let mut allow = BTreeSet::from([web, generated_catalogs.as_path()]);
+    for control in project
+        .controls
+        .iter()
+        .flat_map(|package| package.components.values())
+    {
+        if let Some(parent) = control
+            .implementations
+            .get("web")
+            .and_then(|path| path.parent())
+        {
+            allow.insert(parent);
+        }
+    }
+    render(
+        &web.join("vite.config.mjs"),
+        include_str!("../templates/web/vite.config.mjs.j2"),
+        context! { out => js_literal(&project.root.join("dist/web"))?, allow => js_literal(&allow)? },
+    )?;
+    // CSS only receives the colors and scale validated by project discovery.
+    let theme = serde_json::to_value(&project.theme).map_err(|e| e.to_string())?;
+    render(
+        &web.join("theme.css"),
+        include_str!("../templates/web/theme.css.j2"),
+        context! { theme => &theme },
+    )?;
+    // The app name scopes storage keys on a shared origin.
+    let support = &renderer_support()["web"].catalogs;
+    let theme_options: BTreeMap<_, _> = ["mode", "density"]
+        .into_iter()
+        .filter_map(|key| theme[key].as_str().map(|value| (key, value)))
+        .collect();
+    render(
+        &web.join("app.ts"),
+        include_str!("../templates/web/app.ts.j2"),
+        context! {
+            dev, namespace => js_literal(&project.name)?, drawer => js_literal(&project.drawer)?,
+            packages => web_packages(project)?, support => js_literal(support)?,
+            theme => js_literal(&theme_options)?,
+        },
+    )
 }
 
 /// Compile bundled screens and their routed registry into the Web project's `pkg/`.
@@ -413,4 +475,65 @@ fn write(path: &Path, content: &str) -> Result<(), String> {
     fs::write(&tmp, content)
         .and_then(|()| fs::rename(&tmp, path))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tertium_compiler::{ControlComponent, ControlPackage, discover};
+
+    #[test]
+    fn web_entry_uses_local_modules_and_checked_theme_values() -> Result<(), String> {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root =
+            Scratch(std::env::temp_dir().join(format!("ttm-web-entry-{}", std::process::id())));
+        write(&root.0.join("app/index.t.json"), "{}")?;
+        write(&root.0.join("app/index.t.rs"), "")?;
+        write(
+            &root.0.join("tertium.json"),
+            r##"{
+          "name":"external app", "targets":["web"], "theme":{
+            "mode":"dark", "density":"compact", "textScale":1.25,
+            "dark":{"primary":"#EEEEEE","onPrimary":"#222222"}
+          }
+        }"##,
+        )?;
+        let mut project = discover(&root.0)?;
+        project.controls.push(ControlPackage {
+            catalog_id: "https://example.test/catalog.json".into(),
+            catalog_path: root.0.join("controls/catalog.json"),
+            components: BTreeMap::from([(
+                "Badge".into(),
+                ControlComponent {
+                    implementations: BTreeMap::from([(
+                        "web".into(),
+                        project.root.join("controls/space here.tsx"),
+                    )]),
+                    bindings: BTreeMap::new(),
+                },
+            )]),
+        });
+        let web = project.root.join(".tertium/hosts/web");
+        web_entries(&web, &project, false)?;
+        let app = fs::read_to_string(web.join("app.ts")).unwrap();
+        assert!(app.contains(r#"import control_0 from "../../../controls/space here.tsx";"#));
+        assert!(app.contains(r#"["Badge", control_0]"#));
+        assert!(app.contains(r#"{"density":"compact","mode":"dark"}"#));
+        let theme = fs::read_to_string(web.join("theme.css")).unwrap();
+        assert!(theme.contains("--tertium-text-scale: 1.25"));
+        assert!(theme.contains("--a2ui-color-primary: #EEEEEE"));
+        assert!(theme.contains("--a2ui-color-on-primary: #222222"));
+        let packages: Value =
+            serde_json::from_str(include_str!("../../../hosts/web/package.json")).unwrap();
+        assert_eq!(
+            renderer_support()["web"].version.as_deref(),
+            packages["dependencies"]["@a2ui/react"].as_str()
+        );
+        Ok(())
+    }
 }

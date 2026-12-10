@@ -3,11 +3,16 @@
 //! The schema checks the wire format. This module checks what the Web host can
 //! render and whether each binding or action agrees with the Rust contract.
 
-use crate::schema;
-use serde_json::{Map, Value};
+use crate::{
+    controls::{ControlComponent, renderer_support},
+    project::Project,
+    schema::{self, BASIC_URI, TERTIUM_URI},
+};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::OnceLock,
 };
 
 /// Validate one A2UI v1.0 `createSurface` message for Web.
@@ -18,59 +23,150 @@ use std::{
 /// arrays of item descriptors. A Rust-seeded page also has a `seed` value
 /// (or `seedError` if serialization failed). `path` identifies the source in diagnostics.
 pub fn check_screen(path: &Path, surface: &Value, contract: &Value) -> Result<(), String> {
-    check(surface, contract).map_err(|e| format!("{}: {e}", path.display()))
+    check(None, surface, contract).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn check(message: &Value, contract: &Value) -> Result<(), String> {
+/// Validate a screen using the project's local catalogs and checked renderer support.
+pub fn check_project_screen(
+    project: &Project,
+    path: &Path,
+    surface: &Value,
+    contract: &Value,
+) -> Result<(), String> {
+    check(Some(project), surface, contract).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Return checked action names and their source component IDs for dispatch generation.
+/// This step does not need a compiled Rust contract; use `check_project_screen`
+/// to check the handler arguments and other bindings against that contract.
+pub fn action_sources(
+    project: &Project,
+    path: &Path,
+    surface: &Value,
+) -> Result<BTreeMap<String, String>, String> {
+    prepare(Some(project), surface)
+        .map(|(_, sources)| sources)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+type Nodes<'a> = BTreeMap<&'a str, Node<'a>>;
+type Sources = BTreeMap<String, String>;
+
+#[derive(Clone, Copy)]
+struct Node<'a> {
+    value: &'a Value,
+    catalog: &'a str,
+    kind: &'a str,
+    extension: Option<&'a ControlComponent>,
+}
+
+fn prepare<'a>(
+    project: Option<&'a Project>,
+    message: &'a Value,
+) -> Result<(Nodes<'a>, Sources), String> {
     // Check the wire shape first so later passes can rely on required A2UI fields.
-    schema::validate(message)?;
+    schema::validate(
+        message,
+        project.and_then(|project| project.schemas.as_ref()),
+    )?;
     let components = message["createSurface"]["components"]
         .as_array()
         .ok_or("createSurface needs a components list with a root component")?;
+    let default = message["createSurface"]["catalogId"].as_str();
+    let targets: Vec<_> = project.map_or_else(
+        || vec!["web"],
+        |p| p.targets.iter().map(String::as_str).collect(),
+    );
     let mut nodes = BTreeMap::new();
-    let mut action_sources = BTreeMap::new();
-    for component in components {
-        let id = component["id"].as_str().expect("schema checked id");
-        let kind = component["component"]
+    for value in components {
+        let id = value["id"].as_str().expect("schema checked id");
+        let kind = value["component"]
             .as_str()
             .expect("catalog checked component");
+        let catalog = value["@catalogId"]
+            .as_str()
+            .or(default)
+            .expect("checked catalog ID");
         if id.is_empty() {
             return Err("component ID must not be empty".into());
         }
-        // A valid catalog entry does not mean that the compiler and host support it.
-        if !matches!(
+        let extension = project
+            .and_then(|p| {
+                p.controls
+                    .iter()
+                    .find(|package| package.catalog_id == catalog)
+            })
+            .and_then(|package| package.components.get(kind));
+        let node = Node {
+            value,
+            catalog,
             kind,
-            "Column"
-                | "Row"
-                | "List"
-                | "Text"
-                | "Button"
-                | "TextField"
-                | "CheckBox"
-                | "ChoicePicker"
-                | "VisibilityContainer"
-        ) {
-            return Err(format!(
-                "component {id:?}: {kind} is not supported for target web"
-            ));
-        }
-        if nodes.insert(id, component).is_some() {
+            extension,
+        };
+        check_support(node, &targets).map_err(|e| format!("component {id:?}: {e}"))?;
+        if nodes.insert(id, node).is_some() {
             return Err(format!("duplicate component ID {id:?}"));
-        }
-        // Generated dispatch registers one source component per action name.
-        if let Some(name) = component
-            .pointer("/action/event/name")
-            .and_then(Value::as_str)
-            && let Some(prior) = action_sources.insert(name, id)
-        {
-            return Err(format!(
-                "component {id:?}: duplicate action {name:?} is also used by component {prior:?}"
-            ));
         }
     }
     // Reject broken links and cycles before the binding walk follows child references.
     check_graph(&nodes)?;
 
+    let mut sources = BTreeMap::new();
+    // Generated dispatch registers exactly one source component per action name.
+    for (&id, &node) in &nodes {
+        for (name, _) in component_actions(node).map_err(|e| format!("component {id:?}: {e}"))? {
+            if let Some(prior) = sources.insert(name.to_owned(), id.to_owned()) {
+                return Err(format!(
+                    "component {id:?}: duplicate action {name:?} is also used by component {prior:?}"
+                ));
+            }
+        }
+    }
+    Ok((nodes, sources))
+}
+
+fn check_support(node: Node<'_>, targets: &[&str]) -> Result<(), String> {
+    let Node {
+        kind,
+        catalog,
+        extension,
+        ..
+    } = node;
+    let builtin = schema::is_builtin(catalog);
+    let mut verified = false;
+    for target in targets {
+        // A declared entry point is necessary even when the host gate is open.
+        if !builtin && !extension.is_some_and(|reg| reg.implementations.contains_key(*target)) {
+            return Err(format!(
+                "{kind} in catalog {catalog:?} has no implementation for target {target}"
+            ));
+        }
+        // An entry point is not proof that an unverified host can use it.
+        let support = &renderer_support()[*target];
+        if !support.verified {
+            continue;
+        }
+        verified = true;
+        if builtin
+            && !support
+                .catalogs
+                .get(catalog)
+                .is_some_and(|names| names.contains(kind))
+        {
+            return Err(format!("{kind} is not supported for target {target}"));
+        }
+    }
+    if !verified {
+        return Err(format!(
+            "{kind} cannot be checked: renderer support is unverified for target {}",
+            targets.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn check(project: Option<&Project>, message: &Value, contract: &Value) -> Result<(), String> {
+    let (nodes, _) = prepare(project, message)?;
     // Check the Rust descriptors before using them to resolve paths or compare types.
     let model = contract
         .get("model")
@@ -141,11 +237,17 @@ struct Edge<'a> {
     template: Option<&'a str>,
 }
 
-fn edges(node: &Value) -> Vec<Edge<'_>> {
-    // Follow only catalog-defined child references. A template still links to
-    // a component, but it also carries the path that sets the child's scope.
-    match node["component"].as_str() {
-        Some("Row" | "Column" | "List") => match &node["children"] {
+fn edges(node: Node<'_>) -> Vec<Edge<'_>> {
+    // Follow only checked child references in the pinned catalogs. App controls
+    // are leaves even if their names or properties overlap with built-ins.
+    let Node {
+        value,
+        catalog,
+        kind,
+        ..
+    } = node;
+    match (catalog, kind) {
+        (BASIC_URI, "Row" | "Column" | "List") => match &value["children"] {
             Value::Array(ids) => ids
                 .iter()
                 .map(|id| Edge {
@@ -164,15 +266,15 @@ fn edges(node: &Value) -> Vec<Edge<'_>> {
                 ),
             }],
         },
-        Some("Button" | "VisibilityContainer") => vec![Edge {
-            child: node["child"].as_str().expect("schema checked child ID"),
+        (BASIC_URI, "Button") | (TERTIUM_URI, "VisibilityContainer") => vec![Edge {
+            child: value["child"].as_str().expect("schema checked child ID"),
             template: None,
         }],
         _ => Vec::new(),
     }
 }
 
-fn check_graph(nodes: &BTreeMap<&str, &Value>) -> Result<(), String> {
+fn check_graph(nodes: &Nodes<'_>) -> Result<(), String> {
     if !nodes.contains_key("root") {
         return Err("missing root component with ID \"root\"".into());
     }
@@ -212,7 +314,7 @@ fn check_graph(nodes: &BTreeMap<&str, &Value>) -> Result<(), String> {
 }
 
 // Descriptors represent types, not values. A one-element array describes every item in a Vec.
-fn descriptor(value: &Value) -> Result<(), String> {
+pub(super) fn descriptor(value: &Value) -> Result<(), String> {
     match value {
         Value::String(kind)
             if matches!(kind.as_str(), "string" | "boolean" | "number" | "integer") =>
@@ -227,6 +329,53 @@ fn descriptor(value: &Value) -> Result<(), String> {
         }
         Value::Array(items) if items.len() == 1 => descriptor(&items[0]),
         _ => Err(format!("invalid type descriptor {value}")),
+    }
+}
+
+enum Action<'a> {
+    Event(&'a Value),
+    GridRow(&'a Value),
+}
+
+fn component_actions(node: Node<'_>) -> Result<Vec<(&str, Action<'_>)>, String> {
+    if (node.catalog, node.kind) == (TERTIUM_URI, "DataGrid") {
+        return Ok(node.value["actions"]
+            .as_array()
+            .expect("checked grid actions")
+            .iter()
+            .map(|action| {
+                (
+                    action["name"].as_str().expect("checked grid action name"),
+                    Action::GridRow(action),
+                )
+            })
+            .collect());
+    }
+    if ((node.catalog, node.kind) == (BASIC_URI, "Button") || node.extension.is_some())
+        && let Some(action) = node.value.get("action")
+    {
+        if let Some(call) = action.get("functionCall") {
+            return Err(unsupported_call(call));
+        }
+        let event = &action["event"];
+        let name = event["name"].as_str().expect("checked event name");
+        if name.is_empty() {
+            return Err("action name must not be empty".into());
+        }
+        return Ok(vec![(name, Action::Event(event))]);
+    }
+    Ok(Vec::new())
+}
+
+fn contains_binding(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            fields.contains_key("@path")
+                || fields.contains_key("@call")
+                || fields.values().any(contains_binding)
+        }
+        Value::Array(items) => items.iter().any(contains_binding),
+        _ => false,
     }
 }
 
@@ -273,7 +422,8 @@ impl<'a> Bindings<'a> {
         Ok(current)
     }
 
-    fn check_node(&self, node: &Value) -> Result<(), String> {
+    fn check_node(&self, node: Node<'_>) -> Result<(), String> {
+        let value = node.value;
         let string = Value::String("string".into());
         let boolean = Value::String("boolean".into());
         let strings = Value::Array(vec![string.clone()]);
@@ -285,21 +435,21 @@ impl<'a> Bindings<'a> {
             Ok::<(), String>(())
         };
         // Check the types that bindings must resolve to, not just the syntax of @path.
-        match node["component"].as_str() {
-            Some("Text") => check(node, "text", &string)?,
-            Some("TextField") => {
+        match (node.catalog, node.kind) {
+            (BASIC_URI, "Text") => check(value, "text", &string)?,
+            (BASIC_URI, "TextField") => {
                 for key in ["label", "value", "placeholder"] {
-                    check(node, key, &string)?;
+                    check(value, key, &string)?;
                 }
             }
-            Some("CheckBox") => {
-                check(node, "label", &string)?;
-                check(node, "value", &boolean)?;
+            (BASIC_URI, "CheckBox") => {
+                check(value, "label", &string)?;
+                check(value, "value", &boolean)?;
             }
-            Some("ChoicePicker") => {
-                check(node, "label", &string)?;
-                check(node, "value", &strings)?;
-                for (i, option) in node["options"]
+            (BASIC_URI, "ChoicePicker") => {
+                check(value, "label", &string)?;
+                check(value, "value", &strings)?;
+                for (i, option) in value["options"]
                     .as_array()
                     .expect("schema checked options")
                     .iter()
@@ -308,17 +458,52 @@ impl<'a> Bindings<'a> {
                     check(option, "label", &string).map_err(|e| format!("options[{i}]: {e}"))?;
                 }
             }
-            Some("Button") => self.check_action(&node["action"], &string)?,
-            Some("VisibilityContainer") => check(node, "visible", &boolean)?,
-            _ => {}
+            (TERTIUM_URI, "VisibilityContainer") => check(value, "visible", &boolean)?,
+            (TERTIUM_URI, "DataGrid") => {
+                static GRID: OnceLock<Value> = OnceLock::new();
+                let expected = GRID.get_or_init(|| json!({
+                    "title": "string",
+                    "fields": [{"id":"string", "label":"string", "summary":"boolean"}],
+                    "rows": [{"id":"string", "label":"string", "cells":[{"field_id":"string", "text":"string"}]}]
+                }));
+                check(value, "data", expected)?;
+            }
+            (TERTIUM_URI, "PerformancePlot") => {
+                static POINTS: OnceLock<Value> = OnceLock::new();
+                check(
+                    value,
+                    "points",
+                    POINTS.get_or_init(|| json!([{"x":"number", "y":"number"}])),
+                )?;
+            }
+            _ => {
+                if let Some(extension) = node.extension {
+                    for (property, prop) in value.as_object().expect("checked component object") {
+                        if let Some(expected) = extension.bindings.get(property) {
+                            check(value, property, expected)?;
+                        } else if !property.starts_with('@')
+                            && property != "action"
+                            && contains_binding(prop)
+                        {
+                            return Err(format!(
+                                "{property}: binding needs a type descriptor in the control manifest"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (name, action) in component_actions(node)? {
+            self.check_action(name, action, &string)
+                .map_err(|e| format!("action {name:?}: {e}"))?;
         }
         // Accessibility properties and check conditions can bind to the same model.
-        let access = &node["@accessibility"];
+        let access = &value["@accessibility"];
         for key in ["label", "description"] {
             check(access, key, &string).map_err(|e| format!("@accessibility: {e}"))?;
         }
         check(access, "hidden", &boolean).map_err(|e| format!("@accessibility: {e}"))?;
-        if let Some(checks) = node["@checks"].as_array() {
+        if let Some(checks) = value["@checks"].as_array() {
             for (i, rule) in checks.iter().enumerate() {
                 check(rule, "condition", &boolean).map_err(|e| format!("@checks[{i}]: {e}"))?;
             }
@@ -326,28 +511,36 @@ impl<'a> Bindings<'a> {
         Ok(())
     }
 
-    fn check_action(&self, action: &Value, string: &Value) -> Result<(), String> {
-        if let Some(call) = action.get("functionCall") {
-            return Err(unsupported_call(call));
-        }
-        let event = &action["event"];
-        let name = event["name"].as_str().expect("schema checked event name");
+    fn check_action(&self, name: &str, action: Action<'_>, string: &Value) -> Result<(), String> {
         let params = self
             .actions
             .get(name)
             .ok_or_else(|| format!("unknown Rust action {name:?}"))?;
-        if let Some(message) = event.get("userMessage") {
-            self.check_value(message, string)
-                .map_err(|e| format!("action {name:?} userMessage: {e}"))?;
+        match action {
+            Action::Event(event) => {
+                if let Some(message) = event.get("userMessage") {
+                    self.check_value(message, string)
+                        .map_err(|e| format!("userMessage: {e}"))?;
+                }
+                // An omitted context supplies no arguments.
+                let empty = Value::Object(Map::new());
+                check_object(
+                    event.get("context").unwrap_or(&empty),
+                    params.as_object().expect("checked action contract"),
+                    Some(self),
+                )
+            }
+            Action::GridRow(action) => {
+                self.check_value(&action["label"], string)
+                    .map_err(|e| format!("label: {e}"))?;
+                if params != &json!({"row_id": "string"}) {
+                    return Err(format!(
+                        "DataGrid supplies only row_id: string, found handler parameters {params}"
+                    ));
+                }
+                Ok(())
+            }
         }
-        // An omitted context supplies no arguments. Required Rust parameters still need values.
-        let empty = Value::Object(Map::new());
-        check_object(
-            event.get("context").unwrap_or(&empty),
-            params.as_object().expect("checked action contract"),
-            Some(self),
-        )
-        .map_err(|e| format!("action {name:?}: {e}"))
     }
 
     fn check_value(&self, value: &Value, expected: &Value) -> Result<(), String> {

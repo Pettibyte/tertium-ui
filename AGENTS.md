@@ -8,7 +8,13 @@ A write-once, run-anywhere UI framework, using A2UI renderers on a broad array o
 
 ## Code Style
 
-Add comments that orient a reader: a module doc that names the file's responsibility and its boundary, a doc comment for each public item's contract, a whole-line note for any invariant a later edit could break, and useful signposts in the logic itself even if it restates the code.
+### Comments
+
+Add comments that orient a reader: a module doc that names the file's responsibility and its boundary, a doc comment for each public item's contract, a whole-line note for any invariant a later edit could break, and useful signposts in the logic itself even if it restates the code. Minimum one comment per method.
+
+### Strongly-typed
+
+Prefer strong types, disallow magic strings; prefer compiler errors to runtime errors. 
 
 ## Keep it simple, stupid.
 

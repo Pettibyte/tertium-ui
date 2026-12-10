@@ -264,15 +264,85 @@ Generate the Android intent filter and `assetlinks.json`. Generate the Apple Ass
 
 ## Milestone 5: Catalog extensions, themes, and localization
 
-Source guides: [Layout](user/layout.md), [Custom controls](user/custom-controls.md), [Themes](user/themes.md), and [Pages](user/pages.md).
+Source guides: [Layout](user/layout.md), [Custom controls](user/custom-controls.md), [Themes](user/themes.md), and [Pages](user/pages.md). The guides are drafts. This plan uses explicit control mappings and inline theme configuration in `tertium.json`.
 
-1. Generate host registration from one custom catalog declaration. Require an implementation for every selected target. Replace the compiler's hard-coded control list with a versioned support manifest for each renderer. Key each entry by catalog ID and component name. Test the manifest against renderer registration. Do not infer support from filenames or catalog entries alone. Publish the supported Basic Catalog subset by target. Keep `Row` horizontal and `Column` vertical.
-2. Build `DataGrid` as a Tertium control. Declare fields, summary fields, and row actions once. Show a table at wide widths and summary cards with access to the full record at narrow widths. Keep row identity, reading order, and focus across layout changes.
-3. Supply a reusable performance chart for the banking workflow. Use standard controls for the date range. Update the chart, text summary, and accessible data view together. Do not add point selection, pan, or zoom.
-4. Map shared light and dark theme tokens to the shell and renderer hooks. Honor system appearance, text size, contrast, visible focus, and usable touch targets. Keep platform defaults where controls lack optional typography or density hooks. Do not add per-control theme overrides.
-5. Share translation resources and locale-aware formatting for left-to-right languages. Update labels and validation messages without losing input. Test names, roles, reading order, error announcements, and focus return with platform accessibility tools.
+### Scope and target gates
 
-**Exit check:** All targets register the same controls without edits to generated projects. Wide and narrow views complete the same tasks. Keyboard and screen-reader checks pass where applicable. Test two left-to-right locales, long labels, large text, and both theme modes.
+The first checkpoint is Web in Chromium and Firefox. Use a small holdings and performance sample with fixture data and a detail route. Add a form with a language switch to prove that translated validation preserves input. The complete banking and approval workflows stay in Milestone 6.
+
+Android remains blocked at the A2UI parser. iOS needs a SwiftUI host and a Mac test. Track both gates in the [renderer notes](Renderer-Candidates.md). The Web checkpoint does not replace the all-target exit check. Keep the Basic Catalog unchanged. `Row` stays horizontal and `Column` stays vertical. Do not add `FlexBox` or other renderer families.
+
+### 1. Check catalog support and generate registration
+
+**Code and dependencies.** Start from the Milestone 4 `check`, `build`, and `dev` paths in `crates/tertium-cli/src/main.rs` and `generate.rs`. Extend `crates/tertium-compiler/src/project.rs`, `schema.rs`, and `screen.rs`. Extend `crates/tertium-cli/templates/web/app.ts.j2` and `hosts/web/src/react/host.tsx`. Use `visibility.tsx` as the first catalog implementation to register through the new path.
+
+List app control packages in `tertium.json`. Each entry points to one local A2UI catalog and maps component names to implementation entry points for each selected renderer. Resolve catalog references locally and use the existing `catalogId` and `@catalogId` rules. Use one explicit mapping per component and renderer, not discovery by filename. Generate imports and registration against the pinned renderer. Leave the upstream Basic Catalog registration intact.
+
+Replace the hard-coded support list in `screen.rs` with a manifest for each pinned renderer version. Key support by catalog ID and component name. A registered upstream control is not necessarily in the checked subset. Publish that subset by target and mark unverified targets as such. Report the screen, component, and target for missing or unsupported implementations.
+
+Keep schema checks, support checks, and Rust type checks separate. For app controls, reuse the page descriptor format to declare the expected types of bound properties in the manifest. Reuse the existing named action contract for actions. Do not infer Rust binding types from arbitrary JSON Schema. Use one checked action-source list for both validation and generated dispatch. A catalog or implementation edit can require a preview restart. Screen-only changes retain the existing preview rules.
+
+**Rust checks.** Extend `crates/tertium-compiler/tests/discovery.rs`, `screens.rs`, and `crates/tertium-cli/tests/starter.rs`. Check local package resolution, duplicate registrations, and catalog IDs that use the same component name. Reject missing implementations, unknown registrations, wrong binding types, and wrong action arguments. Check generated imports for an app outside the checkout without building WASM.
+
+**Browser checks.** Extend the generated build harness in `hosts/web/tests/generated-app.mjs`. Compare the supported manifest entries with the actual catalog registrations from the pinned renderer. Build an external app with one small app-owned control and no generated project edits. Prove that the control resolves a binding, dispatches to the intended Rust action, and shows the returned patch. Keep the `VisibilityContainer` tests as regressions.
+
+### 2. Add the built-in `DataGrid`
+
+**Code and dependencies.** Use step 1 to extend `catalogs/tertium/v1/catalog.json` and add a React implementation beside `visibility.tsx`. Extend `screen.rs` and `generate.rs` to validate and register the grid's named actions. Reuse the Milestone 4 typed route API for the sample's open-record action.
+
+Bind one typed grid model with ordered fields, summary flags, and rows with stable IDs and display values. Declare an ordered list of named actions and their labels once on the grid. Each row offers those actions in the same order. Give each button a name that identifies both the action and the record. Each action sends the row ID with the grid's source component ID. Rust chooses what the action does. The grid does not load records or choose routes.
+
+Use a semantic table at wide widths and summary cards at narrow widths. Choose the layout from the space available to the control, not the device type. Preserve row order. When the layout changes, restore focus to the same row and action. If that row disappears, move focus to the grid. Do not add sorting, selection, or paging.
+
+**Rust checks.** Reject a wrong model shape, duplicate action names, undeclared actions, and handlers with the wrong row ID type. Compile a grid with two named actions. Test both actions through `tertium-session` and reject an event from the wrong component. Test that the open action selects the typed detail route for the supplied ID.
+
+**Browser checks.** Resize the grid container across the layout threshold with focus on a row action. Check table headers, summary fields, row order, and focus in both directions. Invoke both actions from both layouts and check that they receive the same record ID. Open the full record from a card. Remove the focused row and check the fallback.
+
+### 3. Add a read-only performance plot
+
+**Code and dependencies.** Use step 1 to add a Tertium catalog entry, compiler binding check, and plot implementation beside the other React controls. Extend the sample controller with the existing `PageModel` and `ActionContext::update` API. This step does not depend on the grid.
+
+Bind a typed series to a static line plot. Use standard A2UI controls for date-range selection. Use `Text` for the summary and a `ChildList` for the accessible data view. Derive all three views from the same selected data in Rust and publish one update batch. Keep the plot out of keyboard traversal and the screen-reader reading order because the data view supplies the same information. Do not add point selection, pan, or zoom.
+
+**Rust checks.** Reject a nonnumeric series binding. For two ranges and an empty range, test that the controller publishes matching plot points, summary, and data rows in one batch.
+
+**Browser checks.** Change the range with the keyboard. Check that the visible plot, summary, and data rows reflect the new range. Check that the empty range leaves no stale plot and that the data view remains accessible without interacting with the plot.
+
+### 4. Apply a shared theme to the shell and controls
+
+**Code and dependencies.** Extend the `tertium.json` reader in `crates/tertium-compiler/src/project.rs` and the Web bootstrap in `generate.rs` and `app.ts.j2`. Map the tokens in `hosts/web/src/react/shell.ts` and `host.tsx`. This work can start from the Milestone 4 shell. Use the controls from steps 2 and 3 for integration checks.
+
+Add one optional `theme` object with system, light, or dark mode. Accept an optional `primary` and `onPrimary` pair per appearance, a positive text scale, and comfortable or compact density. Omission keeps platform defaults. Apply both brand colors to primary actions. Apply text scale and density only where the renderer exposes hooks. Keep user text scaling, contrast, visible focus, and usable touch targets. Do not add per-control overrides or styling properties to A2UI.
+
+**Rust checks.** Test defaults, invalid modes and density values, incomplete or malformed color pairs, and nonpositive text scale. Check that generation passes the same tokens to the Web bootstrap.
+
+**Browser checks.** Check both brand colors on a primary action in forced light and dark modes. Change the browser's preferred appearance in system mode. Check that the colors change without losing the active form draft or focus. Test contrast, visible focus, and touch target size with compact spacing and large text.
+
+### 5. Localize labels, messages, and values in Rust
+
+**Code and dependencies.** Extend the sample controllers with shared Rust translation resources and a locale-aware formatter. Reuse `PageModel`, `ActionContext::update` in `crates/tertium/src/context.rs`, and the patch path in `hosts/web/src/react/host.tsx`. The form can start independently. Apply the same resources to the grid and plot data view from steps 2 and 3.
+
+Keep the active locale in app Rust. Use a standard language picker and an explicit action. Keep validation codes separate from their display strings. On a locale change, update bound labels, the current error, and formatted values without writing to draft fields. Format dates, numbers, and currency from the same raw values for both locales. Use the same resources and formatter across targets. Do not introduce resource-file discovery, translation syntax in A2UI, or a locale event in the session contract.
+
+**Rust checks.** Test message selection, default locale fallback, and date, number, and currency formatting for two left-to-right locales. Test that a language change translates the same current error and does not include draft fields in the patch.
+
+**Browser checks.** Type a draft, trigger a validation error, and switch languages. Check that labels, accessible names, and the existing error change in place without replacing the field or its value. Check the formatted values in the grid and performance views. Test long labels at narrow widths and large text. Check error announcements and pronunciation with a screen reader, not just the accessibility tree. If the host needs a language tag, derive it from the app's committed locale instead of tracking a second locale.
+
+### 6. Repeat the checks on the native hosts
+
+**Code and dependencies.** After steps 1–5 and the native host gates, extend the Compose and SwiftUI host adapters and their platform generation. Neither adapter exists yet. Reuse the shared catalogs, checked contracts, and sample sources. Use each pinned renderer's registration and theme hooks. Do not patch generated projects or translate the A2UI wire protocol.
+
+**Rust checks.** Check that each native registration includes the required catalog and implementation mapping. Test missing implementations and the shared theme input without a device. These checks do not prove native rendering or accessibility.
+
+**Device checks.** Run the shared sample on Android and iOS. Check registration, wide and narrow views, row actions, focus, date-range changes, theme modes, large text, and both locales. Use TalkBack and VoiceOver for names, reading order, error announcements, and focus return.
+
+### Exit checks and simplicity review
+
+**Web checkpoint.** Run the Rust workspace tests and the generated sample in Chromium and Firefox. Keep the existing generated form, approval, and preview checks as regressions. Record keyboard and accessibility tree results separately from manual screen-reader results. A browser test does not prove that a screen reader speaks an error.
+
+**All-target exit.** Record results against each pinned renderer. All three targets must register the same required controls without generated project edits. Complete the same tasks at wide and narrow widths. Check focus, reading order, error announcements, two left-to-right locales, long labels, large text, and light and dark modes. Leave a failing target open.
+
+**For human review.** Multiple grid actions add compiler wiring and focus tracking. Keep one action list for every row and one fixed row ID payload. The manifest adds a second description of bound properties. Limit it to the existing Rust descriptor format. Do not build a general action or schema plug-in system. Keep the plot separate from its text and data view. Use app-owned locale state and existing patches instead of a translation engine in the host.
 
 ## Milestone 6: Reference apps and portability
 

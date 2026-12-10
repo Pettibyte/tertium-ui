@@ -1,8 +1,8 @@
 //! Exercise the pinned A2UI schemas and Web contract checks together.
 
 use serde_json::{Value, json};
-use std::path::Path;
-use tertium_compiler::check_screen;
+use std::{fs, path::Path};
+use tertium_compiler::{action_sources, check_project_screen, check_screen, discover};
 
 const BASIC: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 const TERTIUM: &str = "https://tertium.dev/catalogs/tertium/v1/catalog.json";
@@ -270,4 +270,177 @@ fn rejects_duplicate_action_sources() {
         {"id":"label", "component":"Text", "text":"Save"}
     ]));
     fail(&ui, &["duplicate action", "save", "one", "two"]);
+}
+
+fn project_dir(manifest: &Value) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tertium.json"), manifest.to_string()).unwrap();
+    fs::create_dir(dir.path().join("app")).unwrap();
+    fs::write(dir.path().join("app/index.t.json"), "").unwrap();
+    fs::write(dir.path().join("app/index.t.rs"), "").unwrap();
+    dir
+}
+
+#[test]
+fn selects_catalog_by_id_and_checks_app_bindings_and_action_context() {
+    const APP: &str = "https://app.test/catalog.json";
+    let manifest = json!({"name":"Test", "targets":["web"], "controls":[{
+        "catalog":"catalog.json", "components":{
+            "Button":{"implementations":{"web":"button.tsx"}, "bindings":{"label":"string"}}
+        }
+    }]});
+    let dir = project_dir(&manifest);
+    // The app-owned Button is a leaf and uses an app-defined label schema.
+    // The Basic Button in the same screen still needs its referenced child.
+    let catalog = json!({"$id":APP,"catalogId":APP,"protocolVersion":"1.0", "components":{
+        "Button":{"type":"object", "properties":{
+            "component":{"const":"Button"},
+            "label":{"$ref":"#/$defs/Label"},
+            "action":{"$ref":"common_types.json#/$defs/Action"},
+            "note":{"$ref":"#/$defs/Label"}
+        }, "required":["component","label"]}
+    }, "$defs":{
+        "Label":{"$ref":"common_types.json#/$defs/DynamicString"},
+        "anyComponent":{"$ref":"#/components/Button"}, "anyFunction":{"not":{}}
+    }});
+    fs::write(dir.path().join("catalog.json"), catalog.to_string()).unwrap();
+    fs::write(dir.path().join("button.tsx"), "").unwrap();
+    let project = discover(dir.path()).unwrap();
+    let path = Path::new(PATH);
+    let mut ui = surface(json!([
+        {"id":"root", "component":"Column", "children":["custom","basic"]},
+        {"id":"custom", "@catalogId":APP, "component":"Button", "label":{"@path":"/name"}, "action":{"event":{"name":"save", "context":{"name":{"@path":"/name"}}}}},
+        {"id":"basic", "component":"Button", "child":"text", "action":{"event":{"name":"details", "context":{"data":{"names":[],"count":1}}}}},
+        {"id":"text", "component":"Text", "text":"Details"}
+    ]));
+    check_project_screen(&project, path, &ui, &contract()).unwrap();
+    let sources = action_sources(&project, path, &ui).unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources["save"], "custom");
+    assert_eq!(sources["details"], "basic");
+
+    for (pointer, bad, expected) in [
+        (
+            "/label",
+            json!({"@path":"/enabled"}),
+            "label: binding \"/enabled\": expected \"string\"",
+        ),
+        ("/label", json!(42), "A2UI schema"),
+        (
+            "/action/event/context/name",
+            json!(false),
+            "action \"save\": field \"name\"",
+        ),
+    ] {
+        let mut malformed = ui.clone();
+        *malformed
+            .pointer_mut(&format!("{COMPONENTS}/1{pointer}"))
+            .unwrap() = bad;
+        let error = check_project_screen(&project, path, &malformed, &contract()).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    ui.pointer_mut(COMPONENTS).unwrap()[1]["note"] = json!({"@path":"/name"});
+    let error = check_project_screen(&project, path, &ui, &contract()).unwrap_err();
+    assert!(
+        error.contains("note: binding needs a type descriptor"),
+        "{error}"
+    );
+
+    let mut mixed = manifest.clone();
+    mixed["targets"] = json!(["web", "ios"]);
+    mixed["ios"] = json!({"bundleId":"dev.example.test"});
+    fs::write(dir.path().join("tertium.json"), mixed.to_string()).unwrap();
+    let project = discover(dir.path()).unwrap();
+    let error = check_project_screen(&project, path, &ui, &contract()).unwrap_err();
+    assert!(
+        error.contains("no implementation for target ios"),
+        "{error}"
+    );
+
+    let mut unimplemented = manifest;
+    unimplemented["controls"][0]["components"]["Button"]["implementations"] = json!({});
+    fs::write(dir.path().join("tertium.json"), unimplemented.to_string()).unwrap();
+    let project = discover(dir.path()).unwrap();
+    let error = check_project_screen(&project, path, &ui, &contract()).unwrap_err();
+    for expected in [PATH, "custom", "Button", "no implementation for target web"] {
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn checks_grid_shape_and_two_action_sources() {
+    let dir = project_dir(&json!({"name":"Test", "targets":["web"]}));
+    let project = discover(dir.path()).unwrap();
+    let path = Path::new(PATH);
+    let mut ui = surface(json!([{
+        "id":"root", "component":"DataGrid", "@catalogId":TERTIUM, "data":{"@path":"/holdings"},
+        "actions":[{"name":"open", "label":"Open"}, {"name":"pin", "label":{"@path":"/pin"}}]
+    }]));
+    let descriptors = json!({"model":{
+        "holdings":{"title":"string", "fields":[{"id":"string", "label":"string", "summary":"boolean"}], "rows":[{"id":"string", "label":"string", "cells":[{"field_id":"string", "text":"string"}]}]},
+        "pin":"string"
+    }, "actions":{"open":{"row_id":"string"}, "pin":{"row_id":"string"}}});
+    check_project_screen(&project, path, &ui, &descriptors).unwrap();
+    let sources = action_sources(&project, path, &ui).unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources["open"], "root");
+    assert_eq!(sources["pin"], "root");
+
+    for (pointer, bad, expected) in [
+        (
+            "/model/holdings/fields/0/summary",
+            json!("string"),
+            "data: binding \"/holdings\"",
+        ),
+        ("/model/pin", json!("integer"), "action \"pin\": label"),
+        (
+            "/actions/open/row_id",
+            json!("integer"),
+            "supplies only row_id: string",
+        ),
+        (
+            "/actions/pin",
+            json!({"row_id":"string","other":"string"}),
+            "supplies only row_id: string",
+        ),
+    ] {
+        let mut malformed = descriptors.clone();
+        *malformed.pointer_mut(pointer).unwrap() = bad;
+        let error = check_project_screen(&project, path, &ui, &malformed).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    ui.pointer_mut(COMPONENTS).unwrap()[0]["actions"][1]["name"] = json!("unknown");
+    let error = check_project_screen(&project, path, &ui, &descriptors).unwrap_err();
+    assert!(error.contains("unknown Rust action \"unknown\""), "{error}");
+    ui.pointer_mut(COMPONENTS).unwrap()[0]["actions"][1]["name"] = json!("open");
+    let error = action_sources(&project, path, &ui).unwrap_err();
+    assert!(error.contains("duplicate action \"open\""), "{error}");
+    assert_eq!(
+        check_project_screen(&project, path, &ui, &descriptors).unwrap_err(),
+        error
+    );
+}
+
+#[test]
+fn checks_plot_numeric_series_and_binding_wire_shape() {
+    let mut ui = surface(json!([{
+        "id":"root", "component":"PerformancePlot", "@catalogId":TERTIUM, "points":{"@path":"/series"}
+    }]));
+    let mut descriptors = json!({"model":{"series":[{"x":"integer","y":"number"}]},"actions":{}});
+    let path = Path::new(PATH);
+    check_screen(path, &ui, &descriptors).unwrap();
+    descriptors["model"]["series"][0]["y"] = json!("string");
+    let error = check_screen(path, &ui, &descriptors).unwrap_err();
+    assert!(
+        error.contains(
+            "points: binding \"/series\": expected [{\"x\":\"number\",\"y\":\"number\"}]"
+        ),
+        "{error}"
+    );
+    ui.pointer_mut(COMPONENTS).unwrap()[0]["points"] = json!([]);
+    let error = check_screen(path, &ui, &descriptors).unwrap_err();
+    assert!(
+        error.contains("A2UI schema") && error.contains("points"),
+        "{error}"
+    );
 }

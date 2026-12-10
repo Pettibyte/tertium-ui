@@ -2,6 +2,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig({
   esbuild: {jsx: 'automatic'},
-  server: {host: '0.0.0.0', port: 3000, strictPort: true},
+  // App controls import the same renderer and React as the generated host.
+  resolve: {dedupe: ['@a2ui/react', '@a2ui/web_core', 'react', 'react-dom', 'zod']},
+  server: {host: '0.0.0.0', port: 3000, strictPort: true, fs: {allow: {{ allow }}}},
   build: {outDir: {{ out }}, emptyOutDir: true},
 });

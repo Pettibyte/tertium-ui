@@ -12,10 +12,44 @@
         "child": { "$ref": "common_types.json#/$defs/ComponentId" }
       },
       "required": ["component", "visible", "child"]
+    },
+    "DataGrid": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "DataGrid" },
+        "data": { "$ref": "common_types.json#/$defs/DataBinding" },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "label": { "$ref": "common_types.json#/$defs/DynamicString" }
+            },
+            "required": ["name", "label"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["component", "data", "actions"]
+    },
+    "PerformancePlot": {
+      "type": "object",
+      "properties": {
+        "component": { "const": "PerformancePlot" },
+        "points": { "$ref": "common_types.json#/$defs/DataBinding" }
+      },
+      "required": ["component", "points"]
     }
   },
   "$defs": {
-    "anyComponent": { "$ref": "#/components/VisibilityContainer" },
+    "anyComponent": {
+      "oneOf": [
+        { "$ref": "#/components/VisibilityContainer" },
+        { "$ref": "#/components/DataGrid" },
+        { "$ref": "#/components/PerformancePlot" }
+      ]
+    },
     "anyFunction": { "not": {} }
   }
 }
