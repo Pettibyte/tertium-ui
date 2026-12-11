@@ -25,6 +25,16 @@ fn run() -> Result<(), String> {
     let cwd = env::current_dir().map_err(|err| err.to_string())?;
     match args.as_slice() {
         ["new", name] => generate::starter(&cwd, name),
+        ["build", "ios"] => {
+            // Use the same offline screen checks before compiling for Simulator.
+            let project = discover(&cwd)?;
+            if !project.targets.iter().any(|target| target == "ios") {
+                return Err("ios is not a selected target".into());
+            }
+            let contracts = generate::contracts(&cwd, &project)?;
+            let screens = check(&project, &contracts)?;
+            generate::build_ios(&cwd, &project, &screens)
+        }
         ["check"] | ["build", "web"] | ["dev", "web"] => {
             let dev = args[0] == "dev";
             let project = discover(&cwd)?;
@@ -53,7 +63,7 @@ fn run() -> Result<(), String> {
         ["build" | "dev", target] => Err(format!(
             "Target {target:?} is not supported by this development CLI"
         )),
-        _ => Err("Usage: ttm new <name> | check | build web | dev web".into()),
+        _ => Err("Usage: ttm new <name> | check | build web | build ios | dev web".into()),
     }
 }
 

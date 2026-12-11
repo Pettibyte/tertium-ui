@@ -13,5 +13,17 @@
     }
   },
   "android": { "verified": false, "renderer": "Compose", "version": null, "catalogs": {} },
-  "ios": { "verified": false, "renderer": "SwiftUI", "version": null, "catalogs": {} }
+  "ios": {
+    "verified": true,
+    "renderer": "SwiftUI",
+    "version": "v0.13.0+swift",
+    "catalogs": {
+      "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json": [
+        "Button", "ChoicePicker", "Column", "List", "Text", "TextField"
+      ],
+      "https://tertium.dev/catalogs/tertium/v1/catalog.json": [
+        "DataGrid", "PerformancePlot", "VisibilityContainer"
+      ]
+    }
+  }
 }

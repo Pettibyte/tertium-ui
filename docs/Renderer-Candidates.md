@@ -1,12 +1,12 @@
 # Renderer candidates
 
-The [first milestone](Plan.md#milestone-1-shared-validation-form) uses the Web versions. The native candidates remain unverified. The [A2UI schema pin](../vendor/a2ui/README.md) does not select package versions. Status as of December 2, 2026:
+The [A2UI schema pin](../vendor/a2ui/README.md) does not select package versions. See the [iOS status log](iOS-Status.md) for the tested iOS subset. Status as of December 11, 2026:
 
 | Target | Upstream candidate | Decision and evidence |
 | --- | --- | --- |
 | Web (DOM) | [`@a2ui/react@0.17.0`](https://www.npmjs.com/package/@a2ui/react/v/0.17.0) and [`@a2ui/web_core@0.17.0`](https://www.npmjs.com/package/@a2ui/web_core/v/0.17.0) | The Web example uses these versions. The form, action, update, and live region markup pass browser tests in Chromium and Firefox. A screen reader test is still open. |
 | Android (Jetpack Compose) | [`androidx.a2ui:a2ui-model` and `a2ui-engine`](https://developer.android.com/jetpack/androidx/releases/a2ui), plus `androidx.compose.material3:material3-a2ui`, all `1.0.0-alpha03` | **Blocked at the parser.** In the [published model source](https://dl.google.com/dl/android/maven2/androidx/a2ui/a2ui-model/1.0.0-alpha03/a2ui-model-1.0.0-alpha03-sources.jar), `A2uiJsonMessageParser` accepts only `v0.9` and `v0.9.1`. The pinned form declares `1.0`. Google Maven lists no newer release of the model, engine, or Material3 adapter. No emulator result yet. |
-| iOS (SwiftUI) | [`v0.13.0+swift`](https://github.com/a2ui-project/a2ui/tree/v0.13.0%2Bswift), products `A2UISwiftCore`, `A2UISwiftUI`, and `BasicCatalogSwiftUI` | SwiftUI is the first choice. The package requires Swift 6.1 or later and iOS 17 or later. A Mac build and a simulator run must establish support for the exact form and update. |
+| iOS (SwiftUI) | [`v0.13.0+swift`](https://github.com/a2ui-project/a2ui/tree/v0.13.0%2Bswift), products `A2UISwiftCore`, `A2UISwiftUI`, and `BasicCatalogSwiftUI` | The exact form and update passed on the Swift renderer core and in Simulator. A generated Rust app also passed the form, bound list, and conditional section tests. VoiceOver and later milestone checks remain open. |
 
 ### Android parser result
 
@@ -18,7 +18,7 @@ A2uiValidationException: Unsupported protocol version: 1.0. expected: [v0.9, v0.
 
 The Maven artifact version names the library release, not the wire protocol. This test establishes a parser blocker, not a result for Compose rendering. Milestone 1 proceeds on Web only.
 
-SwiftUI is a provisional choice. Keep Compose as the Android release path under the current design. Do not downgrade the shared form or substitute an app-specific screen.
+Keep Compose as the Android release path under the current design. Do not downgrade the shared form or substitute an app-specific screen.
 
 ### Flutter on Android: evaluation plan
 

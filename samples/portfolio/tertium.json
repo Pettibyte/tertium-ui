@@ -1,6 +1,7 @@
 {
   "name": "portfolio",
-  "targets": ["web"],
+  "targets": ["web", "ios"],
+  "ios": { "bundleId": "org.tertium.portfolio-check" },
   "theme": {
     "mode": "system",
     "light": { "primary": "#304A91", "onPrimary": "#FFF6D9" },

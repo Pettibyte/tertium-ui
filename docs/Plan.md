@@ -2,7 +2,7 @@
 
 The [v1 design](Tertium-Design.md) defines scope and release criteria. The [user guides](user/) describe the intended developer experience. Their commands, file formats, and API names are drafts. This plan uses the [session boundary](Multi-Language.md#the-boundary-a-session-contract-not-a-shared-abi), not the proposal for multiple app languages.
 
-The milestones are in dependency order. Work that does not depend on a blocked renderer can proceed, but it does not establish support for that target. Each milestone has an exit check. Record results by target and keep unresolved compatibility gaps in the [renderer notes](Renderer-Candidates.md).
+The milestones are in dependency order. Work that does not depend on a blocked renderer can proceed, but it does not establish support for that target. Each milestone has an exit check. Record results by target and keep unresolved compatibility gaps in the [renderer notes](Renderer-Candidates.md). See the [iOS status log](iOS-Status.md) for iOS test results and screenshots.
 
 ## Milestone 1: Shared validation form
 
@@ -51,7 +51,7 @@ Reject malformed input, unknown actions, and actions for a different surface wit
 ### Exit check
 
 - **Web is required.** The form uses `Column`, `Text`, `TextField`, and `Button` through the upstream DOM renderer. Submit `AB` and check that the renderer emits the [named action](../samples/validation-form/fixtures/action.json) with the current input. Rust returns the error, and the polite live region announces it. Add `C` without retyping `AB`. Submit again and check that the acceptance message appears. Neither patch resets the field, remounts it, or moves focus by itself.
-- **Native follow-up is deferred.** Retry Android with an upstream renderer that accepts A2UI 1.0. Test the SwiftUI host on a Mac with Xcode.
+- **Native follow-up.** Retry Android with an upstream renderer that accepts A2UI 1.0. See the [iOS status log](iOS-Status.md#milestone-1--renderer-intake) for the SwiftUI checks.
 
 Record the resolved packages, toolchain versions, commands, and results per target. On Web, automate the action, patch, and input checks. Check the error announcement with a screen reader and record it separately. An accessibility tree assertion alone does not prove that the message was announced.
 
@@ -65,7 +65,7 @@ The Web workflow is implemented. The development CLI creates, checks, builds, an
 
 ### Scope and target gates
 
-The generated starter runs from a separate app directory and references the local Tertium checkout. Stand-alone packaging is outside this milestone. Android remains blocked at the parser. iOS still needs a SwiftUI host and a Mac test. The [renderer notes](Renderer-Candidates.md) track these gaps. The three-target exit check remains open.
+The generated starter runs from a separate app directory and references the local Tertium checkout. Stand-alone packaging is outside this milestone. Android remains blocked at the parser. See the [iOS status log](iOS-Status.md#milestone-2--generated-app) for the Simulator checks. The three-target exit check remains open.
 
 ### Web implementation
 
@@ -110,7 +110,7 @@ Source guides: [Pages](user/pages.md), [App lifecycle](user/app-lifecycle.md), a
 
 The first checkpoint is Web in Chromium and Firefox. One generated app opens a public index page. The user guides are drafts, not API commitments. Routing, sign-in, durable effect replay, and offline sync are outside this milestone.
 
-Native verification stays open. AndroidX rejected the pinned A2UI 1.0 wire protocol. iOS still needs a SwiftUI host and a Mac test. Keep both gaps in the [renderer notes](Renderer-Candidates.md). The Web checkpoint does not change the [v1 release criteria](Tertium-Design.md#release-acceptance-criteria).
+Native verification stays open. AndroidX rejected the pinned A2UI 1.0 wire protocol. See the [iOS status log](iOS-Status.md) for the SwiftUI checks. The Web checkpoint does not change the [v1 release criteria](Tertium-Design.md#release-acceptance-criteria).
 
 ### 1. Session contract and recovery
 
@@ -182,7 +182,7 @@ Source guides: [Routing](user/routing.md), [Navigation](user/navigation.md), [Si
 
 The first checkpoint is Web in Chromium and Firefox. Extend `samples/approval-list/` with a public home, the approvals list, a protected detail route, and a public sign-in page. Use an app-owned test verifier and records. No identity provider, HTTP server, or full approval workflow is necessary for this checkpoint.
 
-Android remains blocked at the A2UI parser. iOS needs a SwiftUI host and a Mac test. The [renderer notes](Renderer-Candidates.md) track these gates. Mobile link generation and signed-device checks remain open after the Web checkpoint. The [v1 release criteria](Tertium-Design.md#release-acceptance-criteria) do not change.
+Android remains blocked at the A2UI parser. See the [iOS status log](iOS-Status.md) for iOS routing and link-file evidence. Signed-device checks remain open. The [v1 release criteria](Tertium-Design.md#release-acceptance-criteria) do not change.
 
 ### 1. Extract starter and Web files
 
@@ -270,7 +270,7 @@ Source guides: [Layout](user/layout.md), [Custom controls](user/custom-controls.
 
 The first checkpoint is Web in Chromium and Firefox. Use a small holdings and performance sample with fixture data and a detail route. Add a form with a language switch to prove that translated validation preserves input. The complete banking and approval workflows stay in Milestone 6.
 
-Android remains blocked at the A2UI parser. iOS needs a SwiftUI host and a Mac test. Track both gates in the [renderer notes](Renderer-Candidates.md). The Web checkpoint does not replace the all-target exit check. Keep the Basic Catalog unchanged. `Row` stays horizontal and `Column` stays vertical. Do not add `FlexBox` or other renderer families.
+Android remains blocked at the A2UI parser. See the [iOS status log](iOS-Status.md) for the SwiftUI controls and theme checks. The Web checkpoint does not replace the all-target exit check. Keep the Basic Catalog unchanged. `Row` stays horizontal and `Column` stays vertical. Do not add `FlexBox` or other renderer families.
 
 ### 1. Check catalog support and generate registration
 
@@ -330,7 +330,7 @@ Keep the active locale in app Rust. Use a standard language picker and an explic
 
 ### 6. Repeat the checks on the native hosts
 
-**Code and dependencies.** After steps 1–5 and the native host gates, extend the Compose and SwiftUI host adapters and their platform generation. Neither adapter exists yet. Reuse the shared catalogs, checked contracts, and sample sources. Use each pinned renderer's registration and theme hooks. Do not patch generated projects or translate the A2UI wire protocol.
+**Code and dependencies.** After steps 1–5 and the native host gates, extend the Compose and SwiftUI host adapters and their platform generation. Reuse the shared catalogs, checked contracts, and sample sources. Use each pinned renderer's registration and theme hooks. Do not patch generated projects or translate the A2UI wire protocol.
 
 **Rust checks.** Check that each native registration includes the required catalog and implementation mapping. Test missing implementations and the shared theme input without a device. These checks do not prove native rendering or accessibility.
 

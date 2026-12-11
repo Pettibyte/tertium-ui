@@ -37,6 +37,14 @@ pub fn open_app_session(version: u32) -> Result<TertiumAppSession, SessionError>
     Ok(session)
 }
 
+/// Open the same sample from the iOS host's versioned C ABI.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub extern "C" fn tertium_ios_open(version: u32) -> *mut TertiumAppSession {
+    // Use the same registration and controller as the Web session.
+    tertium_ios_bridge::into_handle(open_app_session(version))
+}
+
 /// The WASM entry point that `samples/validation-form/web.ts` calls after it
 /// loads the module. The returned session uses the same Web bridge as generated apps.
 #[cfg(target_arch = "wasm32")]

@@ -27,7 +27,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     binutils-gold build-essential ca-certificates clang cmake curl git \
     libcurl4-openssl-dev libedit2 libgcc-15-dev libncurses-dev libpython3-dev \
     libsqlite3-0 libssl-dev libstdc++-15-dev libxml2-dev libz3-dev lld ninja-build \
-    "openjdk-${JDK_VERSION}-jdk-headless" pkg-config python3-jsonschema ripgrep tzdata unzip usbmuxd xz-utils zip zlib1g-dev \
+    "openjdk-${JDK_VERSION}-jdk-headless" openssh-client pkg-config python3-jsonschema ripgrep tzdata unzip usbmuxd xz-utils zip zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \

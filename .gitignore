@@ -9,3 +9,4 @@ __pycache__/
 /samples/validation-form/pkg/
 /samples/validation-form/dist/
 /samples/validation-form/.vite/
+.mac

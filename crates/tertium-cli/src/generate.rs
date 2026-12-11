@@ -1,7 +1,9 @@
-//! Copies app templates and generates the Rust and Web entry points.
+//! Copies app templates and generates the Rust and platform entry points.
 //!
-//! The compiler checks screens. Only checked screens enter the Web registry.
+//! The compiler checks screens before they enter a platform registry.
+mod ios;
 use super::command;
+pub(super) use ios::build as build_ios;
 use minijinja::{Environment, context};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -37,6 +39,7 @@ pub(super) fn starter(parent: &Path, name: &str) -> Result<(), String> {
         context! {
             api => js_literal(&checkout.join("crates/tertium"))?,
             bridge => js_literal(&checkout.join("hosts/web/bridge"))?,
+            ios_bridge => js_literal(&checkout.join("hosts/ios/bridge"))?,
         },
     )?;
     for (path, source) in [
@@ -132,8 +135,8 @@ fn app_rust(generated: &Path, project: &Project, checked: Option<&[Value]>) -> R
             crate::startup(storage)
         }
     });
-    let web = checked
-        .map(|screens| web_registry(project, &module_names, screens))
+    let registry = checked
+        .map(|screens| app_registry(project, &module_names, screens))
         .transpose()?;
     write(
         &generated.join("pages.rs"),
@@ -150,7 +153,7 @@ fn app_rust(generated: &Path, project: &Project, checked: Option<&[Value]>) -> R
                 #(#destinations)*
             }
             #startup
-            #web
+            #registry
         }
         .to_string(),
     )
@@ -228,7 +231,8 @@ fn destination(page: &Page) -> TokenStream {
     }
 }
 
-fn web_registry(
+// Both hosts open the same checked route factories and app session.
+fn app_registry(
     project: &Project,
     modules: &[proc_macro2::Ident],
     screens: &[Value],
@@ -255,14 +259,25 @@ fn web_registry(
     } else {
         quote! { None }
     };
+    let ios_open = project.targets.iter().any(|target| target == "ios").then(|| quote! {
+        #[cfg(target_os = "ios")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn tertium_ios_open(version: u32) -> *mut tertium::TertiumAppSession {
+            tertium_ios_bridge::into_handle(__tertium_open_compiled_session(version))
+        }
+    });
     Ok(quote! {
+        #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+        fn __tertium_open_compiled_session(version: u32) -> Result<tertium::TertiumAppSession, tertium::SessionError> {
+            static ROUTES: &[tertium::RouteSpec] = &[#(#specs),*];
+            tertium::TertiumAppSession::open_routed(version, ROUTES, #saved)
+        }
         #[cfg(target_arch = "wasm32")]
         #[wasm_bindgen::prelude::wasm_bindgen]
         pub fn open_web_app_session(version: u32) -> Result<tertium_web_bridge::WebAppSession, String> {
-            static ROUTES: &[tertium::RouteSpec] = &[#(#specs),*];
-            tertium::TertiumAppSession::open_routed(version, ROUTES, #saved)
-                .map(Into::into).map_err(|e| e.to_string())
+            __tertium_open_compiled_session(version).map(Into::into).map_err(|e| e.to_string())
         }
+        #ios_open
     })
 }
 

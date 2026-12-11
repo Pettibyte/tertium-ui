@@ -78,6 +78,22 @@ fn starter_checks_and_rejects_a_bad_binding() {
     );
 }
 
+#[test]
+fn ios_starter_contract_check_needs_no_xcode() {
+    // Check the selected iOS subset outside the checkout without a platform build.
+    let parent = Scratch(std::env::temp_dir().join(format!("ttm-ios-{}", std::process::id())));
+    fs::create_dir(&parent.0).unwrap();
+    success(cli(&parent.0, &["new", "example"]));
+    let app = parent.0.join("example");
+    fs::write(
+        app.join("tertium.json"),
+        r#"{"name":"Example","targets":["ios"],"ios":{"bundleId":"org.tertium.example"}}"#,
+    )
+    .unwrap();
+    success(cli(&app, &["check"]));
+    assert!(!app.join(".tertium/hosts/ios").exists());
+}
+
 fn exercise_destinations(app: &std::path::Path) {
     let make_route = |stem: &str| {
         for extension in ["rs", "json"] {

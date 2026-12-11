@@ -8,9 +8,13 @@
   "runArgs": [
     "--platform=linux/amd64",
     "--device=/dev/kvm",
-    "--group-add=${localEnv:ANDROID_KVM_GID:991}"
+    "--group-add=${localEnv:ANDROID_KVM_GID:991}",
+    "--add-host=host.docker.internal:host-gateway"
   ],
   "remoteUser": "ubuntu",
+  // Link the versioned SSH config into place; the container filesystem is
+  // ephemeral, so this must be re-established on every container creation.
+  "postCreateCommand": "mkdir -p ~/.ssh && ln -sfn ${containerWorkspaceFolder}/.devcontainer/ssh_config ~/.ssh/config && chmod 600 ~/.ssh/config",
   "forwardPorts": [3000],
   "portsAttributes": {
     "3000": { "label": "Tertium Web preview" }

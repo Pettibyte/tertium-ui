@@ -1,6 +1,7 @@
 {
   "name": "approval-list",
-  "targets": ["web"],
+  "targets": ["web", "ios"],
+  "ios": { "bundleId": "org.tertium.approval-check" },
   "startup": true,
   "drawer": [
     { "route": "/", "label": "Home" },

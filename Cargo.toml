@@ -5,6 +5,7 @@ members = [
     "crates/tertium-compiler",
     "crates/tertium-macros",
     "crates/tertium-session",
+    "hosts/ios/bridge",
     "hosts/web/bridge",
     "samples/validation-form",
 ]

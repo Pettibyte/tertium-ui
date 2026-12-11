@@ -57,7 +57,14 @@ fn resolves_explicit_local_packages_and_publishes_renderer_status() {
     let support = renderer_support();
     assert!(support["web"].verified);
     assert!(!support["android"].verified);
-    assert!(!support["ios"].verified);
+    assert!(support["ios"].verified);
+    // Only controls exercised in the Simulator are in the checked iOS subset.
+    assert!(
+        support["ios"]
+            .catalogs
+            .values()
+            .any(|names| names.contains("TextField"))
+    );
 }
 
 #[test]

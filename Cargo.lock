@@ -801,6 +801,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tertium-ios-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tertium-session",
+]
+
+[[package]]
 name = "tertium-macros"
 version = "0.1.0"
 dependencies = [
@@ -823,6 +832,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tertium-ios-bridge",
  "tertium-session",
  "tertium-web-bridge",
  "wasm-bindgen",
